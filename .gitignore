@@ -1,1 +1,8 @@
-.env\n.venv/\n__pycache__/\n.pytest_cache/\nnode_modules/\ndist/\n*.db\nartifacts/\n
+﻿.env
+.venv/
+__pycache__/
+.pytest_cache/
+node_modules/
+dist/
+*.db
+artifacts/
