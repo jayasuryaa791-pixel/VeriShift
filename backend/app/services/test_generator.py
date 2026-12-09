@@ -198,7 +198,23 @@ def generate_tests(source: str) -> list[GeneratedTestCase]:
     generated = {}
 
     def add_case(values, reason, condition_ids=None):
-        stdin = "\n".join(values[name] for name in input_names) + "\n"
+        formatted_values = {}
+
+        for name in input_names:
+            item = data_items[name]
+            value = values[name]
+
+            if item.integer_digits > 0:
+                value = str(value).zfill(item.integer_digits)
+            else:
+                value = str(value)
+
+            formatted_values[name] = value
+
+        stdin = "\n".join(
+            formatted_values[name] for name in input_names
+        ) + "\n"
+
         stdin_bytes = stdin.encode("ascii")
         digest = hashlib.sha256(stdin_bytes).hexdigest()
 
@@ -214,6 +230,7 @@ def generate_tests(source: str) -> list[GeneratedTestCase]:
                 condition_ids or []
             )
 
+    # Include one complete baseline case.
     # Include one complete baseline case.
     add_case(
         baseline,

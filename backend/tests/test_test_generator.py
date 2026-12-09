@@ -19,8 +19,8 @@ def test_shipping_calculator_generates_boundary_cases():
 
     assert len(cases) == 5
     assert values == {
-        "0\n",
-        "999\n",
+        "0000\n",
+        "0999\n",
         "1000\n",
         "1001\n",
         "9999\n",
@@ -57,16 +57,16 @@ def test_generator_handles_multiple_inputs_and_conditions():
     assert len(cases) == 9
 
     # Age boundaries, with salary held at its baseline.
-    assert ("17", "0") in inputs
-    assert ("18", "0") in inputs
-    assert ("19", "0") in inputs
-    assert ("99", "0") in inputs
+    assert ("17", "00000") in inputs
+    assert ("18", "00000") in inputs
+    assert ("19", "00000") in inputs
+    assert ("99", "00000") in inputs
 
     # Salary boundaries, with age held at its baseline.
-    assert ("0", "49999") in inputs
-    assert ("0", "50000") in inputs
-    assert ("0", "50001") in inputs
-    assert ("0", "99999") in inputs
+    assert ("00", "49999") in inputs
+    assert ("00", "50000") in inputs
+    assert ("00", "50001") in inputs
+    assert ("00", "99999") in inputs
 
 
 def test_generated_cases_have_valid_sha256():
@@ -124,12 +124,22 @@ def test_discount_checker_generates_boundaries_for_both_inputs():
     ages = {values[0] for values in inputs}
     amounts = {values[1] for values in inputs}
 
-    assert ages == {"0", "17", "18", "19", "99"}
-    assert amounts == {"0", "49999", "50000", "50001", "99999"}
+    assert ages == {"00", "17", "18", "19", "99"}
+    assert amounts == {
+        "00000", "49999", "50000", "50001", "99999"
+    }
 
     # Each generated case must retain the other input's baseline.
-    assert all(values[1] == "0" for values in inputs if values[0] != "0")
-    assert all(values[0] == "0" for values in inputs if values[1] != "0")
+    assert all(
+        values[1] == "00000"
+        for values in inputs
+        if values[0] != "00"
+    )
+    assert all(
+        values[0] == "00"
+        for values in inputs
+        if values[1] != "00000"
+    )
 
     # Verify every SHA-256 hash against its exact stdin.
     for case in cases:

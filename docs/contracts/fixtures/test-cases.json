@@ -1,0 +1,47 @@
+[
+  {
+    "case_id": "TC-8982b0e36eb1",
+    "stdin": "0000\n",
+    "stdin_encoding": "ascii",
+    "stdin_sha256": "8982b0e36eb1bacbb400dea0997b13cce756d7a48dbe0b05c560a13c1973afd0",
+    "generation_reason": "baseline input using valid minimum/default values; WS-ORDER-AMOUNT: minimum valid input",
+    "target_condition": null,
+    "seed": null
+  },
+  {
+    "case_id": "TC-c41c64ef407b",
+    "stdin": "9999\n",
+    "stdin_encoding": "ascii",
+    "stdin_sha256": "c41c64ef407bf222968822b03205813b0d987ae05c06b7c1a765957ed5e02661",
+    "generation_reason": "WS-ORDER-AMOUNT: maximum valid input",
+    "target_condition": null,
+    "seed": null
+  },
+  {
+    "case_id": "TC-c9624742d36f",
+    "stdin": "0999\n",
+    "stdin_encoding": "ascii",
+    "stdin_sha256": "c9624742d36f1e33c9683f79d6e286683a0950bceaa13b533bdb71ee0cb486ec",
+    "generation_reason": "WS-ORDER-AMOUNT: immediately below condition threshold",
+    "target_condition": "C1",
+    "seed": null
+  },
+  {
+    "case_id": "TC-83c02ac2d48c",
+    "stdin": "1000\n",
+    "stdin_encoding": "ascii",
+    "stdin_sha256": "83c02ac2d48c863dab2ccf6870455aadfc2cec073b8db269b517c879d76aa6d9",
+    "generation_reason": "WS-ORDER-AMOUNT: at condition threshold",
+    "target_condition": "C1",
+    "seed": null
+  },
+  {
+    "case_id": "TC-d6a1a767319c",
+    "stdin": "1001\n",
+    "stdin_encoding": "ascii",
+    "stdin_sha256": "d6a1a767319c3bf2a337b16e3a14916f63e432872e0f8df1cb73b32a8b338ae4",
+    "generation_reason": "WS-ORDER-AMOUNT: immediately above condition threshold",
+    "target_condition": "C1",
+    "seed": null
+  }
+]
