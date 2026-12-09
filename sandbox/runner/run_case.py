@@ -20,6 +20,7 @@ CLI (prints one JSON object to stdout; exit 3 if a container could not be remove
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import json
 import logging
@@ -483,6 +484,16 @@ def map_status(impl: str, o: ContainerOutcome, uncaught: Optional[dict] = None) 
 
 # ---------------------------------------------------------------- helpers
 
+def stdout_fields(raw: bytes) -> dict:
+    """Schema 1.1 stdout fields for the exact captured bytes."""
+    try:
+        text, b64 = raw.decode("utf-8"), None
+    except UnicodeDecodeError:
+        text, b64 = raw.decode("utf-8", errors="replace"), base64.b64encode(raw).decode("ascii")
+    return {"schema_version": "1.1", "stdout": text, "stdout_sha256": hashlib.sha256(raw).hexdigest(),
+            "stdout_raw_b64": b64}
+
+
 def sha256_file(path: Path) -> str:
     h = hashlib.sha256()
     with open(path, "rb") as fh:
@@ -607,11 +618,15 @@ class RunnerEngine:
             self.cleanup_failures.append(name)
             log.error("container %s may still exist: run `docker rm -f %s`", name, name)
 
-    def _result(self, *, run_id, case_id, impl, code_version, status, exit_code, stdout, stderr,
+    def _result(self, *, run_id, case_id, impl, code_version, status, exit_code, stdout_raw: bytes, stderr,
                 stdout_trunc, stderr_trunc, files, input_sha, duration_ms, image_id, compile_info) -> RunnerResult:
+        # Schema 1.1: record the exact stdout bytes (hash always; raw base64 only when not valid UTF-8).
+        out = stdout_fields(stdout_raw)
+        stdout_text = out.pop("stdout")
         return RunnerResult(
+            **out,
             run_id=run_id, case_id=case_id, impl=impl, code_version=code_version, status=status,
-            exit_code=exit_code, stdout=stdout, stderr=stderr,
+            exit_code=exit_code, stdout=stdout_text, stderr=stderr,
             stdout_truncated=stdout_trunc, stderr_truncated=stderr_trunc,
             output_files=files, input_sha256=input_sha, duration_ms=duration_ms,
             image_digest=image_id, limits=self.cfg.limits(), compile=compile_info,
@@ -641,7 +656,7 @@ class RunnerEngine:
         info = CompileInfo(flags=comp.flags, log_path=comp.log_path)
         if comp.status != "ok":
             return self._result(run_id=run_id, case_id=case_id, impl="cobol", code_version=None,
-                                status=comp.status, exit_code=None, stdout="", stderr=comp.log_text[: self.cfg.output_cap_bytes],
+                                status=comp.status, exit_code=None, stdout_raw=b"", stderr=comp.log_text[: self.cfg.output_cap_bytes],
                                 stdout_trunc=False, stderr_trunc=len(comp.log_text) > self.cfg.output_cap_bytes,
                                 files=[], input_sha=input_sha, duration_ms=0, image_id=comp.image_id, compile_info=info)
         out_dir = _fresh_dir(self.workdir / "cases" / case_id / "cobol" / "out")
@@ -649,7 +664,7 @@ class RunnerEngine:
         argv = build_cobol_run_cmd(self.cfg, name, Path(comp.bin_dir), input_file, out_dir)
         o, status, code, files, ms = self._execute("cobol", argv, name, out_dir)
         return self._result(run_id=run_id, case_id=case_id, impl="cobol", code_version=None, status=status,
-                            exit_code=code, stdout=_decode(o.stdout), stderr=_decode(o.stderr),
+                            exit_code=code, stdout_raw=o.stdout, stderr=_decode(o.stderr),
                             stdout_trunc=o.stdout_truncated, stderr_trunc=o.stderr_truncated, files=files,
                             input_sha=input_sha, duration_ms=ms, image_id=comp.image_id, compile_info=info)
 
@@ -666,7 +681,7 @@ class RunnerEngine:
         argv = build_python_run_cmd(self.cfg, name, code_file, self.harness_dir, input_file, out_dir, meta_dir)
         o, status, code, files, ms = self._execute("python", argv, name, out_dir, meta_dir)
         return self._result(run_id=run_id, case_id=case_id, impl="python", code_version=int(code_version), status=status,
-                            exit_code=code, stdout=_decode(o.stdout), stderr=_decode(o.stderr),
+                            exit_code=code, stdout_raw=o.stdout, stderr=_decode(o.stderr),
                             stdout_trunc=o.stdout_truncated, stderr_trunc=o.stderr_truncated, files=files,
                             input_sha=input_sha, duration_ms=ms,
                             image_id=self.containers.image_id(self.cfg.python_image), compile_info=None)

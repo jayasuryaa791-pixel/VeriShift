@@ -1,0 +1,10 @@
+{
+  "_comment": "HAND-WRITTEN cases for the illustrative premium sample. The deterministic boundary-test generator (plan 6.5, Member 2) does not exist yet; replace this file with its output. Input is the exact bytes of 'input_text' (UTF-8), LF line endings.",
+  "cases": [
+    {"case_id": "BV-001", "input_text": "000099999\n", "reason": "boundary: 1000.00 - 0.01"},
+    {"case_id": "BV-002", "input_text": "000100000\n", "reason": "boundary: exactly 1000.00"},
+    {"case_id": "BV-003", "input_text": "000100001\n", "reason": "boundary: 1000.00 + 0.01"},
+    {"case_id": "ED-ZERO", "input_text": "000000000\n", "reason": "domain edge: minimum"},
+    {"case_id": "ED-MAX", "input_text": "999999999\n", "reason": "domain edge: maximum of PIC 9(7)V99"}
+  ]
+}

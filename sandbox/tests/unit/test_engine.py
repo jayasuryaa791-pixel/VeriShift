@@ -443,3 +443,29 @@ def test_hazard_being_prevented_is_real(tmp_path):
     assert dot == cases / "python" / "v1" / "out"            # lands in what would be the case dir named "python"
     own = (cases / "c1" / "python" / "v1" / "out").resolve()
     assert cases / "c1" in own.parents                       # a valid id stays inside its own directory
+
+
+# ---- schema 1.1: exact stdout bytes (MOCKED container output) -----------------------------
+
+def test_engine_emits_schema_1_1_with_hash_for_valid_utf8(tmp_path, files):
+    inp, _, code = files
+    r = engine(tmp_path, FakeContainers(ok(stdout="café\n".encode()))).run_python_case(code, 1, inp, "r1", "c")
+    assert r.schema_version == "1.1" and r.stdout_raw_b64 is None
+    assert r.stdout_sha256 == hashlib.sha256("café\n".encode()).hexdigest() and r.stdout_bytes() == "café\n".encode()
+
+
+@pytest.mark.parametrize("raw", [b"x\xff\n", b"x\xfe\n", b"\xc3\n", b"ok\xe2\x82"])   # incl. a cut multibyte char
+def test_engine_preserves_invalid_utf8_exactly(tmp_path, files, raw):
+    inp, _, code = files
+    r = engine(tmp_path, FakeContainers(ok(stdout=raw))).run_python_case(code, 1, inp, "r1", "c")
+    assert r.stdout_bytes() == raw and r.stdout_raw_b64 is not None and "�" in r.stdout
+    RunnerResult.model_validate(r.model_dump())
+
+
+def test_failed_compile_result_is_valid_schema_1_1(tmp_path, files):
+    inp, _, _ = files
+    log = tmp_path / "c.log"
+    log.write_text("syntax error")
+    comp = rc.CompileOutcome("compile_error", ["-x"], str(log), str(tmp_path), "id", "syntax error")
+    r = engine(tmp_path, FakeContainers()).run_cobol_case(comp, inp, "r1", "c")
+    assert r.schema_version == "1.1" and r.stdout_bytes() == b""

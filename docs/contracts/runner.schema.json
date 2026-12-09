@@ -1,0 +1,238 @@
+{
+  "$defs": {
+    "CompileInfo": {
+      "additionalProperties": false,
+      "properties": {
+        "flags": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Flags",
+          "type": "array"
+        },
+        "log_path": {
+          "title": "Log Path",
+          "type": "string"
+        }
+      },
+      "required": [
+        "flags",
+        "log_path"
+      ],
+      "title": "CompileInfo",
+      "type": "object"
+    },
+    "Limits": {
+      "additionalProperties": false,
+      "properties": {
+        "timeout_s": {
+          "title": "Timeout S",
+          "type": "number"
+        },
+        "memory_mb": {
+          "title": "Memory Mb",
+          "type": "integer"
+        },
+        "cpus": {
+          "title": "Cpus",
+          "type": "number"
+        },
+        "pids": {
+          "title": "Pids",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "timeout_s",
+        "memory_mb",
+        "cpus",
+        "pids"
+      ],
+      "title": "Limits",
+      "type": "object"
+    },
+    "OutputFile": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "sha256": {
+          "title": "Sha256",
+          "type": "string"
+        },
+        "size": {
+          "title": "Size",
+          "type": "integer"
+        },
+        "path": {
+          "title": "Path",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "sha256",
+        "size",
+        "path"
+      ],
+      "title": "OutputFile",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "One runner result: one test case, one implementation.",
+  "properties": {
+    "schema_version": {
+      "default": "1.0",
+      "enum": [
+        "1.0",
+        "1.1"
+      ],
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "run_id": {
+      "title": "Run Id",
+      "type": "string"
+    },
+    "case_id": {
+      "title": "Case Id",
+      "type": "string"
+    },
+    "impl": {
+      "enum": [
+        "cobol",
+        "python"
+      ],
+      "title": "Impl",
+      "type": "string"
+    },
+    "code_version": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Code Version"
+    },
+    "status": {
+      "enum": [
+        "ok",
+        "compile_error",
+        "runtime_error",
+        "timeout",
+        "output_limit",
+        "infra_error"
+      ],
+      "title": "Status",
+      "type": "string"
+    },
+    "exit_code": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Exit Code"
+    },
+    "stdout": {
+      "title": "Stdout",
+      "type": "string"
+    },
+    "stderr": {
+      "title": "Stderr",
+      "type": "string"
+    },
+    "stdout_truncated": {
+      "title": "Stdout Truncated",
+      "type": "boolean"
+    },
+    "stderr_truncated": {
+      "title": "Stderr Truncated",
+      "type": "boolean"
+    },
+    "output_files": {
+      "items": {
+        "$ref": "#/$defs/OutputFile"
+      },
+      "title": "Output Files",
+      "type": "array"
+    },
+    "input_sha256": {
+      "title": "Input Sha256",
+      "type": "string"
+    },
+    "duration_ms": {
+      "title": "Duration Ms",
+      "type": "integer"
+    },
+    "image_digest": {
+      "title": "Image Digest",
+      "type": "string"
+    },
+    "limits": {
+      "$ref": "#/$defs/Limits"
+    },
+    "compile": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CompileInfo"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "stdout_sha256": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Stdout Sha256"
+    },
+    "stdout_raw_b64": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Stdout Raw B64"
+    }
+  },
+  "required": [
+    "run_id",
+    "case_id",
+    "impl",
+    "status",
+    "stdout",
+    "stderr",
+    "stdout_truncated",
+    "stderr_truncated",
+    "input_sha256",
+    "duration_ms",
+    "image_digest",
+    "limits"
+  ],
+  "title": "RunnerResult",
+  "type": "object"
+}

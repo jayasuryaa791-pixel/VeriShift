@@ -162,3 +162,64 @@ def test_timeout_leaves_no_container_and_orphan_sweep_reports_clean(engine, tmp_
     assert eng.cleanup_failures == []
     assert docker("ps", "-a", "-q", "--filter", f"label={rc.MANAGED_LABEL}").stdout.strip() == ""
     assert eng.sweep_orphans() == []
+
+
+# ---- verification pipeline on real containers (WRITTEN, NEVER RUN by the author) -----------
+
+def _verify(engine, tmp_path, repeat, sub):
+    import verify_sample as vs
+    return vs.run_verification(engine, vs.DATA / "premium.cbl", vs.DATA / "premium_candidate.py",
+                               vs.load_cases(vs.DATA / "premium_cases.json"), tmp_path / sub,
+                               mutants=vs.load_mutants(vs.DATA / "mutants" / "mutants.json"), repeat=repeat)
+
+
+def test_verify_sample_end_to_end_and_deterministic(engine, tmp_path):
+    rep = _verify(engine, tmp_path, 5, "a")
+    assert rep["all_runs_stable"] is True                      # 5 identical runs per case per implementation
+    assert [c["verdict"] for c in rep["baseline"]["cases"]] == ["MATCH"] * 5
+    assert rep["mutation"]["unexpected"] == [] and rep["mutation"]["undetected_needing_triage"] == ["premium_equiv.py"]
+    assert rep["ok"] is True
+
+
+def test_verdict_hash_is_reproducible_across_invocations(engine, tmp_path):
+    assert _verify(engine, tmp_path, 1, "a")["verdicts_sha256"] == _verify(engine, tmp_path, 1, "b")["verdicts_sha256"]
+
+
+def test_verify_sample_cli_exit_code(engine, tmp_path):
+    cp = subprocess.run([__import__("sys").executable, str(ROOT / "sandbox" / "runner" / "verify_sample.py"),
+                         "--workdir", str(tmp_path / "cli"), "--repeat", "2"], capture_output=True, text=True, timeout=1800)
+    assert cp.returncode == 0, cp.stdout[-2000:] + cp.stderr[-2000:]
+    assert "RESULT: OK" in cp.stdout and (tmp_path / "cli" / "report.json").exists()
+
+
+# ---- review round: exact stdout bytes and unstable outputs in REAL containers (WRITTEN, NEVER RUN) --------
+
+def test_invalid_utf8_stdout_is_captured_exactly_in_a_container(engine, tmp_path):
+    code = "import sys\nsys.stdout.buffer.write(b'x\\xff\\n')\n"
+    r = engine.run_python_case(py_file(tmp_path, code), 1, input_file(tmp_path), "r1", "bad-utf8")
+    assert r.schema_version == "1.1" and r.stdout_bytes() == b"x\xff\n" and r.stdout_raw_b64 is not None
+
+
+def test_different_invalid_bytes_are_a_mismatch_against_real_cobol(engine, tmp_path):
+    import verify_sample as vs
+    cbl = tmp_path / "bad.cbl"
+    cbl.write_text('       IDENTIFICATION DIVISION.\n       PROGRAM-ID. BADOUT.\n       PROCEDURE DIVISION.\n'
+                   '           DISPLAY "FLAG=" X"FF"\n           STOP RUN.\n')
+    cases = [vs.Case("C1", b"000100000\n", "invalid utf-8")]
+    same = py_file(tmp_path, "import sys\nsys.stdout.buffer.write(b'FLAG=\\xff\\n')\n")
+    rep = vs.run_verification(engine, cbl, same, cases, tmp_path / "a", repeat=2)
+    assert rep["baseline"]["cases"][0]["verdict"] == "MATCH"
+    other = tmp_path / "other.py"
+    other.write_text("import sys\nsys.stdout.buffer.write(b'FLAG=\\xfe\\n')\n")
+    rep = vs.run_verification(engine, cbl, other, cases, tmp_path / "b", repeat=2)
+    assert rep["baseline"]["cases"][0]["verdict"] == "MISMATCH_OUTPUT"
+
+
+def test_unstable_candidate_output_file_is_reported_in_a_container(engine, tmp_path):
+    import verify_sample as vs
+    cand = py_file(tmp_path, "import os, verishift_io\nwith verishift_io.open_output('o.txt') as f:\n"
+                             "    f.write(os.urandom(8).hex())\nprint('PREMIUM-FLAG=Y')\n")
+    rep = vs.run_verification(engine, vs.DATA / "premium.cbl", cand, [vs.Case("C1", b"000100000\n", "x")],
+                              tmp_path / "u", repeat=3)
+    d = rep["baseline"]["cases"][0]["determinism"]
+    assert d["python_unstable_fields"] == ["output_files:o.txt"] and rep["ok"] is False
