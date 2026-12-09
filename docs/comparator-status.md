@@ -64,3 +64,15 @@ Exit codes: 0 ok | 1 verification failure | 2 pipeline fault (also: containers n
 - Boundary-test generator and scanner (Member 2) do not exist; cases are hand-written; field layouts come from `--layout-json`.
 - A claim of determinism for real containers is unproven until the integration tests pass; `--repeat 1` cannot detect instability.
 - Mutation checks of the comparator/pipeline were done by hand for this revision (listed in the patch notes), not automated.
+
+## Demo mutants of the toy sample (3 defects + 1 equivalent)
+| Mutant | Behaviour it changes | Detected by | Counted as a detection |
+|---|---|---|---|
+| `premium_gt.py` | `>=` becomes `>`: a balance of exactly 1000.00 is no longer premium | BV-002 | yes |
+| `premium_scale.py` | one implied decimal instead of two: every balance is read 10x too large | BV-001 | yes |
+| `premium_highdigit.py` | the record's leading digit is dropped (read as PIC 9(6)V99): balances >= 1,000,000.00 lose their millions digit, e.g. 1,000,000.00 reads as 0.00 -> `N` instead of `Y` | ED-HIGH (added) | yes |
+| `premium_equiv.py` | `>= 1000.00` becomes `>= 999.995`: no two-decimal input lies between, so behaviour cannot differ | none (correct) | **no** (`expected_equivalent=true`) |
+
+`ED-HIGH` (`100000000`, 1,000,000.00) was added because none of the original five cases can see `premium_highdigit.py`: every one stays on the same side of
+the 1000.00 threshold with or without its first digit (e.g. 999999999 -> 99999999 is still >= 1000.00). The plan's domain-edge rules (zero, min, max, max-u)
+would not produce it either; a generator would need per-digit-position cases. Without ED-HIGH the mutant survives and the run fails as "unexpected".

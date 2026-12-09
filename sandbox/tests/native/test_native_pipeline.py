@@ -72,7 +72,7 @@ def report(tmp_path_factory):
 
 
 def test_baseline_matches_real_cobol_on_every_case(report):
-    assert [c["verdict"] for c in report["baseline"]["cases"]] == ["MATCH"] * 5
+    assert [c["verdict"] for c in report["baseline"]["cases"]] == ["MATCH"] * 6
     assert report["all_runs_stable"] is True and report["ok"] is True
 
 
@@ -87,7 +87,9 @@ def test_mutants_detected_as_expected_with_real_programs(report):
     by = {r["file"]: r for r in m["mutants"]}
     assert by["premium_gt.py"]["detected_by"] == ["BV-002"]
     assert by["premium_scale.py"]["detected"] and not by["premium_equiv.py"]["detected"]
-    assert m["unexpected"] == []
+    assert by["premium_highdigit.py"]["detected_by"] == ["ED-HIGH"]
+    assert m["unexpected"] == [] and (m["total"], m["detected"]) == (4, 3)
+    assert {r["file"] for r in m["mutants"] if r["detected"]} == {"premium_gt.py", "premium_scale.py", "premium_highdigit.py"}
 
 
 def test_field_level_diff_on_real_output(tmp_path):
@@ -159,3 +161,22 @@ def test_real_python_that_alternates_invalid_bytes_between_runs_is_detected_as_u
     assert c["determinism"]["python_stable"] is False and c["determinism"]["python_unstable_fields"] == ["stdout"]
     assert c["determinism"]["cobol_stable"] is True and rep["ok"] is False
     assert c["python"]["stdout_sha256"] == c["cobol"]["stdout_sha256"]     # first run's exact bytes = the reference's
+
+
+def test_real_programs_highdigit_mutant_survives_the_original_five_cases(tmp_path):
+    """REAL cobc + real Python: the gap the added case closes. Without ED-HIGH the defect is invisible."""
+    five = [c for c in vs.load_cases(vs.DATA / "premium_cases.json") if c.case_id != "ED-HIGH"]
+    rep = vs.run_verification(NativeEngine(tmp_path), vs.DATA / "premium.cbl", vs.DATA / "premium_candidate.py", five,
+                              tmp_path, mutants=vs.load_mutants(vs.DATA / "mutants" / "mutants.json"), repeat=1)
+    r = next(x for x in rep["mutation"]["mutants"] if x["file"] == "premium_highdigit.py")
+    assert r["detected"] is False and "premium_highdigit.py" in rep["mutation"]["unexpected"]
+
+
+def test_real_programs_highdigit_field_level_evidence(tmp_path):
+    rep = vs.run_verification(NativeEngine(tmp_path), vs.DATA / "premium.cbl", vs.DATA / "mutants" / "premium_highdigit.py",
+                              vs.load_cases(vs.DATA / "premium_cases.json"), tmp_path, repeat=1,
+                              layout=[vs.FieldSpec("PREMIUM-FLAG", 13, 1)])
+    bad = [c for c in rep["baseline"]["cases"] if c["verdict"] != "MATCH"]
+    assert [c["case_id"] for c in bad] == ["ED-HIGH"]
+    f = bad[0]["differences"][0]["fields"][0]
+    assert (f["field"], f["expected"], f["actual"]) == ("PREMIUM-FLAG", "Y", "N")

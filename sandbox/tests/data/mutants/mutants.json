@@ -3,6 +3,7 @@
   "mutants": [
     {"file": "premium_gt.py", "operator": "relational boundary", "description": ">= replaced by >", "expected_equivalent": false},
     {"file": "premium_scale.py", "operator": "implied decimal point", "description": "PIC 9(7)V99 read with one implied decimal instead of two", "expected_equivalent": false},
+    {"file": "premium_highdigit.py", "operator": "high-order truncation (field width)", "description": "leading digit of the 9-digit record dropped: balance read as PIC 9(6)V99 instead of 9(7)V99, so balances >= 1,000,000.00 lose their millions digit", "expected_equivalent": false},
     {"file": "premium_equiv.py", "operator": "relational boundary (equivalent)", "description": ">= 1000.00 replaced by >= 999.995; inputs have exactly two decimals, so no input falls between 999.99 and 1000.00 and behaviour cannot differ", "expected_equivalent": true}
   ]
 }

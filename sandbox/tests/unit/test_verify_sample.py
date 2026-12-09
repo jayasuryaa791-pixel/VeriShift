@@ -92,6 +92,7 @@ GOOD = {
     "premium_candidate.py": lambda n, t: n >= t,
     "premium_gt.py": lambda n, t: n > t,                     # the >= -> > bug
     "premium_scale.py": lambda n, t: n * 10 >= t,            # wrong implied scale
+    "premium_highdigit.py": lambda n, t: n % 10**8 >= t,     # leading digit dropped (PIC 9(6)V99)
     "premium_equiv.py": lambda n, t: n >= t,                 # equivalent mutant
 }
 
@@ -99,9 +100,9 @@ GOOD = {
 def test_clean_baseline_detects_real_mutants_and_survivor_is_the_equivalent_one(tmp_path):
     rep = run(tmp_path, FakeEngine(GOOD))
     assert rep["ok"] and rep["baseline_all_match"] and rep["all_runs_stable"]
-    assert [c["verdict"] for c in rep["baseline"]["cases"]] == ["MATCH"] * 5
+    assert [c["verdict"] for c in rep["baseline"]["cases"]] == ["MATCH"] * 6
     m = rep["mutation"]
-    assert (m["total"], m["detected"]) == (3, 2)
+    assert (m["total"], m["detected"]) == (4, 3)
     assert m["undetected_needing_triage"] == ["premium_equiv.py"] and m["unexpected"] == []
     gt = next(r for r in m["mutants"] if r["file"] == "premium_gt.py")
     assert gt["detected_by"] == ["BV-002"]                 # only the case exactly on the boundary (plan 6.6)
@@ -147,8 +148,8 @@ def test_repeat_counts_engine_calls(tmp_path):
 def test_cobol_runs_once_per_case_regardless_of_candidates(tmp_path):
     eng = FakeEngine(GOOD)
     run(tmp_path, eng, repeat=2)
-    assert eng.calls[("cobol", "BV-002")] == 2           # not 2 x 4 candidates
-    assert eng.calls[("python", "BV-002")] == 8           # 4 candidates x 2
+    assert eng.calls[("cobol", "BV-002")] == 2           # not 2 x 5 candidates
+    assert eng.calls[("python", "BV-002")] == 10          # baseline + 4 mutants = 5 candidates x 2
 
 
 def test_infra_error_on_compile_is_a_pipeline_fault(tmp_path):
@@ -206,7 +207,7 @@ def test_shipped_mutant_files_really_differ_from_the_baseline():
 
 def test_render_mentions_survivors_and_result(tmp_path):
     text = vs.render(run(tmp_path, FakeEngine(GOOD)))
-    assert "mutants: 2/3 detected" in text and "premium_equiv.py" in text and "RESULT: OK" in text
+    assert "mutants: 3/4 detected" in text and "premium_equiv.py" in text and "RESULT: OK" in text
 
 
 # ================= review round: repeat runs must not corrupt evidence ===================================
@@ -383,3 +384,65 @@ def test_1_1_results_show_no_byte_level_warning(tmp_path):
     rep = run(tmp_path, FakeEngine(GOOD), mutants=[], repeat=1)
     assert rep["byte_level_determinism_verified"] is True
     assert "NOT verified" not in vs.render(rep)
+
+
+# ================= the fourth mutant: high-order digit dropped ===========================================
+
+NON_EQUIVALENT = {"premium_gt.py", "premium_scale.py", "premium_highdigit.py"}
+
+
+def test_manifest_classification_is_exactly_three_defects_and_one_equivalent():
+    ms = {m.path.name: m for m in mutants()}
+    assert {n for n, m in ms.items() if not m.expected_equivalent} == NON_EQUIVALENT
+    assert {n for n, m in ms.items() if m.expected_equivalent} == {"premium_equiv.py"}
+
+
+def test_highdigit_is_detected_only_by_the_added_high_digit_case(tmp_path):
+    rep = run(tmp_path, FakeEngine(GOOD), repeat=1)
+    r = next(x for x in rep["mutation"]["mutants"] if x["file"] == "premium_highdigit.py")
+    assert r["detected"] and r["detected_by"] == ["ED-HIGH"] and not r["expected_equivalent"]
+    assert next(c for c in r["cases"] if c["case_id"] == "ED-HIGH")["verdict"] == "MISMATCH_OUTPUT"
+
+
+def test_without_the_added_case_the_mutant_survives_and_the_run_fails(tmp_path):
+    """Why ED-HIGH exists: the original five cases cannot see this defect. A surviving non-equivalent mutant is
+    'unexpected' and fails the run, so dropping the case (or mis-marking the mutant equivalent) cannot go unnoticed."""
+    old_cases = [c for c in vs.load_cases(DATA / "premium_cases.json") if c.case_id != "ED-HIGH"]
+    assert len(old_cases) == 5
+    rep = vs.run_verification(FakeEngine(GOOD), DATA / "premium.cbl", DATA / "premium_candidate.py", old_cases,
+                              tmp_path / "w", mutants=mutants(), repeat=1)
+    r = next(x for x in rep["mutation"]["mutants"] if x["file"] == "premium_highdigit.py")
+    assert r["detected"] is False
+    assert "premium_highdigit.py" in rep["mutation"]["unexpected"] and rep["ok"] is False
+
+
+def test_highdigit_mutant_that_behaves_like_the_original_is_not_accepted_as_a_detection(tmp_path):
+    rep = run(tmp_path, FakeEngine(dict(GOOD, **{"premium_highdigit.py": lambda n, t: n >= t})))
+    assert "premium_highdigit.py" in rep["mutation"]["unexpected"] and rep["ok"] is False
+
+
+def test_equivalent_mutant_is_not_counted_as_a_detection(tmp_path):
+    rep = run(tmp_path, FakeEngine(GOOD))
+    detected = {r["file"] for r in rep["mutation"]["mutants"] if r["detected"]}
+    assert detected == NON_EQUIVALENT and "premium_equiv.py" not in detected
+    assert rep["mutation"]["undetected_needing_triage"] == ["premium_equiv.py"]
+
+
+def test_marking_highdigit_equivalent_would_hide_nothing_it_is_flagged_as_unexpected(tmp_path):
+    ms = [vs.Mutant(m.path, m.operator, m.description, True if m.path.name == "premium_highdigit.py" else m.expected_equivalent)
+          for m in mutants()]
+    rep = run(tmp_path, FakeEngine(GOOD), mutants=ms)
+    assert "premium_highdigit.py" in rep["mutation"]["unexpected"]    # detected although declared equivalent
+    assert rep["ok"] is False
+
+
+def test_highdigit_file_differs_from_the_baseline_only_in_the_read_width():
+    base = (DATA / "premium_candidate.py").read_text().splitlines()
+    mut = (DATA / "mutants" / "premium_highdigit.py").read_text().splitlines()
+    changed = [(a, b) for a, b in zip(base, mut) if a != b]
+    assert len(base) == len(mut) and len(changed) == 1 and "line[1:]" in changed[0][1]
+
+
+def test_added_case_is_the_single_high_digit_record():
+    c = next(x for x in vs.load_cases(DATA / "premium_cases.json") if x.case_id == "ED-HIGH")
+    assert c.data == b"100000000\n"

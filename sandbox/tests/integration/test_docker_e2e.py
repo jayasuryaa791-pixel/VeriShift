@@ -176,7 +176,8 @@ def _verify(engine, tmp_path, repeat, sub):
 def test_verify_sample_end_to_end_and_deterministic(engine, tmp_path):
     rep = _verify(engine, tmp_path, 5, "a")
     assert rep["all_runs_stable"] is True                      # 5 identical runs per case per implementation
-    assert [c["verdict"] for c in rep["baseline"]["cases"]] == ["MATCH"] * 5
+    assert [c["verdict"] for c in rep["baseline"]["cases"]] == ["MATCH"] * 6
+    assert (rep["mutation"]["total"], rep["mutation"]["detected"]) == (4, 3)
     assert rep["mutation"]["unexpected"] == [] and rep["mutation"]["undetected_needing_triage"] == ["premium_equiv.py"]
     assert rep["ok"] is True
 
