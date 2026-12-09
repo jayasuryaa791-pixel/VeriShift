@@ -1,0 +1,339 @@
+{
+  "schema_version": "1.0",
+  "python_source": "import sys\nws_order_amount = 0\nws_shipping_fee = 0\nws_total = 0\nws_status = \" \" * 16\nraw_input = sys.stdin.readline().rstrip(\"\\r\\n\")\nws_order_amount = int(raw_input.strip() or \"0\") % 10000\nif ws_order_amount >= 1000:\n    ws_shipping_fee = 0\n    ws_status = \"FREE SHIPPING\".ljust(16)[:16]\nelse:\n    ws_shipping_fee = 50\n    ws_status = \"SHIPPING CHARGED\".ljust(16)[:16]\nws_total = (ws_order_amount + ws_shipping_fee) % 10000\nprint(ws_status)\nprint(f\"{ws_total:04d}\")\nsys.exit(0)\n",
+  "rules": [
+    {
+      "id": "R1",
+      "description": "Orders with amount >= 1000 receive free shipping (fee 0) and status 'FREE SHIPPING'; orders below 1000 are charged a shipping fee of 50 and receive status 'SHIPPING CHARGED'.",
+      "cobol_lines": [
+        {
+          "start": 11,
+          "end": 17
+        }
+      ],
+      "assumptions": [
+        "WS-ORDER-AMOUNT is treated as an unsigned 4-digit integer per PIC 9(4).",
+        "WS-STATUS is fixed-length 16 characters, left-justified and space-padded on the right per PIC X(16)."
+      ]
+    },
+    {
+      "id": "R2",
+      "description": "Total order cost is computed as WS-ORDER-AMOUNT + WS-SHIPPING-FEE and stored in WS-TOTAL.",
+      "cobol_lines": [
+        {
+          "start": 18,
+          "end": 19
+        }
+      ],
+      "assumptions": [
+        "Because WS-TOTAL is PIC 9(4) and no ON SIZE ERROR clause is present, sums >= 10000 are truncated modulo 10000."
+      ]
+    },
+    {
+      "id": "R3",
+      "description": "Read order amount from standard input, display shipping status followed by zero-padded 4-digit total, and terminate execution.",
+      "cobol_lines": [
+        {
+          "start": 10,
+          "end": 10
+        },
+        {
+          "start": 20,
+          "end": 22
+        }
+      ],
+      "assumptions": [
+        "ACCEPT reads a single line from standard input containing a non-negative integer.",
+        "DISPLAY outputs numeric PIC 9(4) with leading zeros and PIC X(16) with trailing spaces."
+      ]
+    }
+  ],
+  "mappings": [
+    {
+      "python_lines": [
+        2,
+        2
+      ],
+      "cobol_lines": [
+        {
+          "start": 5,
+          "end": 5
+        }
+      ],
+      "rule_ids": [],
+      "note": "Initialize WS-ORDER-AMOUNT PIC 9(4) VALUE ZERO"
+    },
+    {
+      "python_lines": [
+        3,
+        3
+      ],
+      "cobol_lines": [
+        {
+          "start": 6,
+          "end": 6
+        }
+      ],
+      "rule_ids": [],
+      "note": "Initialize WS-SHIPPING-FEE PIC 9(2) VALUE ZERO"
+    },
+    {
+      "python_lines": [
+        4,
+        4
+      ],
+      "cobol_lines": [
+        {
+          "start": 7,
+          "end": 7
+        }
+      ],
+      "rule_ids": [],
+      "note": "Initialize WS-TOTAL PIC 9(4) VALUE ZERO"
+    },
+    {
+      "python_lines": [
+        5,
+        5
+      ],
+      "cobol_lines": [
+        {
+          "start": 8,
+          "end": 8
+        }
+      ],
+      "rule_ids": [],
+      "note": "Initialize WS-STATUS PIC X(16) VALUE SPACES"
+    },
+    {
+      "python_lines": [
+        6,
+        7
+      ],
+      "cobol_lines": [
+        {
+          "start": 10,
+          "end": 10
+        }
+      ],
+      "rule_ids": [
+        "R3"
+      ],
+      "note": "ACCEPT WS-ORDER-AMOUNT from standard input as 4-digit unsigned integer"
+    },
+    {
+      "python_lines": [
+        8,
+        8
+      ],
+      "cobol_lines": [
+        {
+          "start": 11,
+          "end": 11
+        }
+      ],
+      "rule_ids": [
+        "R1"
+      ],
+      "note": "Check free shipping threshold >= 1000"
+    },
+    {
+      "python_lines": [
+        9,
+        9
+      ],
+      "cobol_lines": [
+        {
+          "start": 12,
+          "end": 12
+        }
+      ],
+      "rule_ids": [
+        "R1"
+      ],
+      "note": "MOVE ZERO TO WS-SHIPPING-FEE"
+    },
+    {
+      "python_lines": [
+        10,
+        10
+      ],
+      "cobol_lines": [
+        {
+          "start": 13,
+          "end": 13
+        }
+      ],
+      "rule_ids": [
+        "R1"
+      ],
+      "note": "MOVE 'FREE SHIPPING' TO WS-STATUS (16-char space-padded)"
+    },
+    {
+      "python_lines": [
+        11,
+        11
+      ],
+      "cobol_lines": [
+        {
+          "start": 14,
+          "end": 14
+        }
+      ],
+      "rule_ids": [
+        "R1"
+      ],
+      "note": "ELSE branch"
+    },
+    {
+      "python_lines": [
+        12,
+        12
+      ],
+      "cobol_lines": [
+        {
+          "start": 15,
+          "end": 15
+        }
+      ],
+      "rule_ids": [
+        "R1"
+      ],
+      "note": "MOVE 50 TO WS-SHIPPING-FEE"
+    },
+    {
+      "python_lines": [
+        13,
+        13
+      ],
+      "cobol_lines": [
+        {
+          "start": 16,
+          "end": 16
+        }
+      ],
+      "rule_ids": [
+        "R1"
+      ],
+      "note": "MOVE 'SHIPPING CHARGED' TO WS-STATUS (16-char space-padded)"
+    },
+    {
+      "python_lines": [
+        14,
+        14
+      ],
+      "cobol_lines": [
+        {
+          "start": 18,
+          "end": 19
+        }
+      ],
+      "rule_ids": [
+        "R2"
+      ],
+      "note": "COMPUTE WS-TOTAL = WS-ORDER-AMOUNT + WS-SHIPPING-FEE with PIC 9(4) truncation"
+    },
+    {
+      "python_lines": [
+        15,
+        15
+      ],
+      "cobol_lines": [
+        {
+          "start": 20,
+          "end": 20
+        }
+      ],
+      "rule_ids": [
+        "R3"
+      ],
+      "note": "DISPLAY WS-STATUS"
+    },
+    {
+      "python_lines": [
+        16,
+        16
+      ],
+      "cobol_lines": [
+        {
+          "start": 21,
+          "end": 21
+        }
+      ],
+      "rule_ids": [
+        "R3"
+      ],
+      "note": "DISPLAY WS-TOTAL formatted as 4 zero-padded digits"
+    },
+    {
+      "python_lines": [
+        17,
+        17
+      ],
+      "cobol_lines": [
+        {
+          "start": 22,
+          "end": 22
+        }
+      ],
+      "rule_ids": [
+        "R3"
+      ],
+      "note": "STOP RUN"
+    }
+  ],
+  "variables": [
+    {
+      "cobol_name": "WS-ORDER-AMOUNT",
+      "python_name": "ws_order_amount",
+      "pic": "9(4) V",
+      "int_digits": 4,
+      "scale": 0,
+      "signed": false
+    },
+    {
+      "cobol_name": "WS-SHIPPING-FEE",
+      "python_name": "ws_shipping_fee",
+      "pic": "9(2) V",
+      "int_digits": 2,
+      "scale": 0,
+      "signed": false
+    },
+    {
+      "cobol_name": "WS-TOTAL",
+      "python_name": "ws_total",
+      "pic": "9(4) V",
+      "int_digits": 4,
+      "scale": 0,
+      "signed": false
+    },
+    {
+      "cobol_name": "WS-STATUS",
+      "python_name": "ws_status",
+      "pic": "X(16) V",
+      "int_digits": 0,
+      "scale": 0,
+      "signed": false
+    }
+  ],
+  "assumptions": [
+    "ACCEPT WS-ORDER-AMOUNT receives valid non-negative integer input on standard input; empty input defaults to 0.",
+    "PIC 9(4) overflow during ACCEPT or COMPUTE wraps modulo 10000 (standard COBOL high-order digit truncation).",
+    "DISPLAY formats WS-STATUS as a 16-character string (space-padded on the right) and WS-TOTAL as 4 digits with leading zeros.",
+    "STOP RUN terminates the process with exit code 0."
+  ],
+  "unsupported": [],
+  "uncertain": [
+    {
+      "source_construct": "ACCEPT WS-ORDER-AMOUNT",
+      "reason": "COBOL behavior for ACCEPT into an unsigned numeric PIC 9(4) when provided non-numeric characters, whitespace-padded strings, negative numbers, or >4 digits varies across COBOL compilers; translated using integer parsing modulo 10000.",
+      "cobol_lines": [
+        {
+          "start": 10,
+          "end": 10
+        }
+      ],
+      "severity": "uncertain"
+    }
+  ]
+}
