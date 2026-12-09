@@ -1,0 +1,1 @@
+from fastapi import FastAPI\nfrom app.api.routes import router\napp = FastAPI(title='VeriShift API', version='0.1.0')\napp.include_router(router)\n@app.get('/healthz')\ndef healthz(): return {'status':'ok'}\n

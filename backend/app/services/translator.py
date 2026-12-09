@@ -1,0 +1,1 @@
+def translate_source(source: str) -> dict:\n    raise NotImplementedError('Member 2: Gemini translation + schema validation')\n

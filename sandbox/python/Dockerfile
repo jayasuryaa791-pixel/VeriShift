@@ -1,0 +1,1 @@
+FROM python:3.11-slim\nRUN useradd --create-home --uid 10001 runner\nWORKDIR /work\nUSER runner\n# TODO: enforce resource limits, read-only filesystem and no network at runtime.\n

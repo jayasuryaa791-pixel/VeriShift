@@ -1,0 +1,1 @@
+def compare(case_id, cobol, python):\n    raise NotImplementedError('Member 1: byte-exact stdout and exit-code comparison')\n

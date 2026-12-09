@@ -1,0 +1,1 @@
+Record sample, compiler version, model, prompts, test inputs and results. Seed at least three translation defects and report which tests detect them. Finite tests do not prove equivalence.\n

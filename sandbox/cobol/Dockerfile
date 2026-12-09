@@ -1,0 +1,1 @@
+FROM debian:bookworm-slim\nRUN apt-get update && apt-get install -y --no-install-recommends gnucobol && rm -rf /var/lib/apt/lists/*\nWORKDIR /work\n# TODO: pin exact compiler version; run as non-root.\n

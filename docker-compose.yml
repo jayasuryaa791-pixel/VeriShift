@@ -1,0 +1,1 @@
+services:\n  cobol:\n    build: ./sandbox/cobol\n    image: verishift-cobol:dev\n  python-runner:\n    build: ./sandbox/python\n    image: verishift-python:dev\n

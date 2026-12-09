@@ -1,0 +1,1 @@
+Pydantic models in backend/app/schemas are authoritative. Keep fixtures here. Update consumers and tests when contracts change.\n

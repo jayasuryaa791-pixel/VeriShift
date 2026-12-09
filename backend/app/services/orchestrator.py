@@ -1,0 +1,1 @@
+def run_pipeline(source_path: str):\n    raise NotImplementedError('Member 3: connect scanner, translator, runner and comparator')\n

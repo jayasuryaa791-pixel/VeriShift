@@ -1,0 +1,1 @@
+def scan_source(source: str):\n    raise NotImplementedError('Member 2: implement conservative COBOL scanner')\n

@@ -1,0 +1,12 @@
+{
+  "schema_version": "1.0",
+  "run_id": "example",
+  "case_id": "case-1",
+  "implementation": "cobol",
+  "status": "ok",
+  "exit_code": 0,
+  "stdout": "TOTAL=090\\n",
+  "stderr": "",
+  "input_sha256": "example",
+  "duration_ms": 10
+}

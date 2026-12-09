@@ -1,0 +1,1 @@
+Put the selected sample in a named subfolder. Preserve original source, exact license and attribution. Keep modifications separate. Do not claim subset compatibility until scanned and compiled.\n

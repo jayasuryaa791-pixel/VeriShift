@@ -1,0 +1,1 @@
+.PHONY: backend frontend test\nbackend:\n\tcd backend && uvicorn app.main:app --reload\nfrontend:\n\tcd frontend && npm run dev\ntest:\n\tcd backend && python -m pytest\n
