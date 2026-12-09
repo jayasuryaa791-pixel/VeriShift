@@ -1,0 +1,18 @@
+{
+  "schema_version": "1.0",
+  "run_id": "r_fixture",
+  "case_id": "BV-002",
+  "impl": "python",
+  "code_version": 1,
+  "status": "ok",
+  "exit_code": 0,
+  "stdout": "PREMIUM-FLAG=N\n",
+  "stderr": "",
+  "stdout_truncated": false,
+  "stderr_truncated": false,
+  "output_files": [],
+  "input_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "duration_ms": 0,
+  "image_digest": "sha256:placeholder",
+  "limits": { "timeout_s": 10, "memory_mb": 256, "cpus": 1, "pids": 64 }
+}
