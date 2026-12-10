@@ -22,3 +22,5 @@ artifacts/
 *.sqlite
 *.sqlite3
 
+
+backend/runs/
