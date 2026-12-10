@@ -1,0 +1,57 @@
+{
+  "schema_version": "0.1-draft",
+  "run_id": "r_fixture",
+  "case_id": "BV-002",
+  "code_version": 1,
+  "verdict": "PY_TIMEOUT",
+  "input_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "checks": [
+    {
+      "name": "input_hash",
+      "outcome": "pass",
+      "detail": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "name": "infrastructure",
+      "outcome": "pass",
+      "detail": ""
+    },
+    {
+      "name": "reference_validity",
+      "outcome": "pass",
+      "detail": ""
+    },
+    {
+      "name": "termination",
+      "outcome": "fail",
+      "detail": "python status timeout"
+    },
+    {
+      "name": "return_code",
+      "outcome": "skipped",
+      "detail": ""
+    },
+    {
+      "name": "stdout",
+      "outcome": "skipped",
+      "detail": ""
+    },
+    {
+      "name": "files",
+      "outcome": "skipped",
+      "detail": ""
+    },
+    {
+      "name": "stderr",
+      "outcome": "skipped",
+      "detail": ""
+    }
+  ],
+  "differences": [],
+  "warnings": [],
+  "normalisation": [
+    "line endings unified to LF (CRLF and CR -> LF)",
+    "trailing spaces (0x20) stripped from every line",
+    "a missing final newline is NOT normalised: it counts as a difference"
+  ]
+}

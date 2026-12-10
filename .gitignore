@@ -1,5 +1,24 @@
+
 .env\n.venv/\n__pycache__/\n.pytest_cache/\nnode_modules/\ndist/\n*.db\nartifacts/\n
 frontend/node_modules/
 frontend/dist/
 package-lock.json
 frontend/package-lock.json
+
+.env
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+node_modules/
+dist/
+artifacts/
+
+# Local SQLite databases (default DATABASE_URL is sqlite:///./verishift.db)
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+

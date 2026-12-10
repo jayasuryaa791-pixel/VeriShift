@@ -1,0 +1,161 @@
+# CI for VeriShift. What it does NOT cover is listed in docs/ci.md. Read that before trusting a green run.
+name: CI
+
+on:
+  push:
+    branches: [main, "feature/**"]
+  pull_request:
+  # Manual runs only work once this file exists on the default branch (main); see docs/ci.md.
+  workflow_dispatch:
+    inputs:
+      docker_integration:
+        description: "Also build the runner images and run the Docker integration tests (slow, manual)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  # Manual runs (workflow_dispatch, e.g. the 30-minute Docker job) get their own group and are never cancelled, so a
+  # push cannot kill them. Ordinary push / pull_request runs still cancel the superseded run on the same ref.
+  group: ci-${{ github.event_name == 'workflow_dispatch' && 'manual' || 'auto' }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+
+env:
+  PYTHON_VERSION: "3.12"        # same minor version as sandbox/python/Dockerfile (EXPECT_PY)
+  PYTHONDONTWRITEBYTECODE: "1"
+
+jobs:
+  tests:
+    name: unit, contract and native tests
+    runs-on: ubuntu-24.04       # same Ubuntu release as sandbox/cobol/Dockerfile, so gnucobol3 is the same package
+    timeout-minutes: 15
+    steps:
+      # Keep test-generated state out of the checkout (the default database is ./verishift.db). The `runner` context
+      # is not available in job-level `env:`, so the paths are exported from $RUNNER_TEMP in the job's first step;
+      # $GITHUB_ENV makes them visible to every later step. Each job gets its own runner and its own RUNNER_TEMP.
+      - name: Point test state at the runner temp directory
+        run: |
+          echo "DATABASE_URL=sqlite:///${RUNNER_TEMP}/verishift-ci.db" >> "$GITHUB_ENV"
+          echo "ARTIFACTS_DIR=${RUNNER_TEMP}/verishift-runs" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false   # nothing here pushes or needs authenticated git
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install Python dependencies
+        run: python -m pip install -r backend/requirements.txt
+
+      - name: Install GnuCOBOL (native tests)
+        run: |
+          sudo apt-get update
+          # Same three packages as sandbox/cobol/Dockerfile. gcc only *recommends* libc6-dev, and cobc needs both to
+          # compile, so with --no-install-recommends libc6-dev must be listed. No other packages are added.
+          sudo apt-get install -y --no-install-recommends gnucobol3 gcc libc6-dev
+          # The reference image fails its build unless cobc reports 3.1.2; fail here too instead of testing another
+          # compiler. The first line must start with "(GnuCOBOL) " or "cobc (GnuCOBOL) " (no other prefix), then
+          # 3.1.2 optionally followed by more version components (3.1.2.0), then end of line or whitespace. This is
+          # stricter than the Dockerfile's substring grep, which would also accept 3.1.20 or any prefix. The output is
+          # captured first: a `cobc --version | head -n1 | grep` pipeline can die of SIGPIPE under `bash -eo pipefail`.
+          cobc_version="$(cobc --version)"
+          cobc_first_line="${cobc_version%%$'\n'*}"
+          echo "$cobc_first_line"
+          cobc_re='^(cobc )?\(GnuCOBOL\)[[:space:]]+3\.1\.2(\.[0-9]+)*([[:space:]]|$)'
+          if [[ ! "$cobc_first_line" =~ $cobc_re ]]; then
+            echo "::error::expected (GnuCOBOL) 3.1.2, got: $cobc_first_line"
+            exit 1
+          fi
+
+      - name: Repository hygiene (files owned by the runner, contracts and build setup)
+        run: |
+          python - <<'PY'
+          import pathlib, subprocess, sys
+          # Scope: Member 1 files plus shared build/config files. Other members' files are not policed here.
+          scopes = ("sandbox/", "docs/contracts/", ".github/", "backend/requirements.txt", "backend/app/schemas/",
+                    "backend/app/services/comparator.py", ".env.example", "Makefile", "pytest.ini", "docker-compose.yml")
+          bad = []
+          for name in subprocess.check_output(["git", "ls-files"], text=True).splitlines():
+              if not name.startswith(scopes):
+                  continue
+              data = pathlib.Path(name).read_bytes()
+              # The starter files were once stored as a single line with a literal backslash-n instead of line breaks.
+              if len(data) > 40 and data.count(b"\n") <= 1 and b"\\n" in data:
+                  bad.append(f"{name}: literal backslash-n instead of line breaks")
+          mk = pathlib.Path("Makefile").read_bytes()
+          if mk.startswith(b"\xef\xbb\xbf") or b"\r" in mk:
+              bad.append("Makefile: has a BOM or CRLF line endings")
+          if bad:
+              sys.exit("\n".join(bad))
+          print("hygiene ok")
+          PY
+          make -n test images verify-sample cleanup > /dev/null   # fails with "missing separator" if recipe tabs are lost
+          docker compose config -q                                  # validates docker-compose.yml (does not build)
+
+      - name: Contracts are in sync with the Pydantic models
+        run: python sandbox/scripts/export_contracts.py --check
+
+      - name: Tests (unit, contract, native; Docker integration tests are deselected)
+        # pytest.ini sets testpaths and pythonpath. GitHub runners HAVE a Docker daemon, so the integration tests would
+        # not skip; they need the two images, which this job does not build. Hence the explicit deselection.
+        # -rs lists every skip with its reason.
+        run: python -m pytest -q -rs -m "not integration"
+
+      - name: Tests must not modify the checkout
+        # `git status --porcelain` lists modified tracked files and new files that are NOT ignored. Ignored caches
+        # (.pytest_cache, __pycache__, *.db) never appear here, so they cannot cause a false alarm.
+        run: |
+          if [ -n "$(git status --porcelain)" ]; then
+            echo "::error::the run changed files in the checkout:"
+            git status --short
+            git --no-pager diff --stat
+            exit 1
+          fi
+
+  docker-integration:
+    name: docker integration (manual)
+    if: github.event_name == 'workflow_dispatch' && inputs.docker_integration
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      # Keep test-generated state out of the checkout (the default database is ./verishift.db). The `runner` context
+      # is not available in job-level `env:`, so the paths are exported from $RUNNER_TEMP in the job's first step;
+      # $GITHUB_ENV makes them visible to every later step. Each job gets its own runner and its own RUNNER_TEMP.
+      - name: Point test state at the runner temp directory
+        run: |
+          echo "DATABASE_URL=sqlite:///${RUNNER_TEMP}/verishift-ci.db" >> "$GITHUB_ENV"
+          echo "ARTIFACTS_DIR=${RUNNER_TEMP}/verishift-runs" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - run: python -m pip install -r backend/requirements.txt
+      - name: Build runner images (digest-pinned, from sandbox/images.lock.json)
+        # The test fixture runs these same build commands (sandbox/scripts/build_images.py); this step makes the
+        # build visible and timed in its own log, and the fixture's rebuild is then served from the layer cache.
+        run: python sandbox/scripts/build_images.py
+      - name: Docker integration tests
+        # Point pytest at the directory instead of collecting the whole suite and deselecting.
+        run: python -m pytest -q -rs sandbox/tests/integration
+
+      - name: Tests must not modify the checkout
+        # `git status --porcelain` lists modified tracked files and new files that are NOT ignored. Ignored caches
+        # (.pytest_cache, __pycache__, *.db) never appear here, so they cannot cause a false alarm.
+        run: |
+          if [ -n "$(git status --porcelain)" ]; then
+            echo "::error::the run changed files in the checkout:"
+            git status --short
+            git --no-pager diff --stat
+            exit 1
+          fi

@@ -1,0 +1,209 @@
+{
+  "$defs": {
+    "Check": {
+      "additionalProperties": false,
+      "description": "One rule of plan 6.4 and whether it passed. All checks are recorded, not just the first failure.",
+      "properties": {
+        "name": {
+          "enum": [
+            "input_hash",
+            "infrastructure",
+            "reference_validity",
+            "termination",
+            "return_code",
+            "stdout",
+            "files",
+            "stderr"
+          ],
+          "title": "Name",
+          "type": "string"
+        },
+        "outcome": {
+          "enum": [
+            "pass",
+            "fail",
+            "normalised_only",
+            "skipped",
+            "warning"
+          ],
+          "title": "Outcome",
+          "type": "string"
+        },
+        "detail": {
+          "default": "",
+          "title": "Detail",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "outcome"
+      ],
+      "title": "Check",
+      "type": "object"
+    },
+    "Difference": {
+      "additionalProperties": false,
+      "description": "The first differing line of stdout or of one output file (COBOL = expected, Python = actual).",
+      "properties": {
+        "source": {
+          "enum": [
+            "stdout",
+            "file"
+          ],
+          "title": "Source",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "line": {
+          "title": "Line",
+          "type": "integer"
+        },
+        "expected": {
+          "title": "Expected",
+          "type": "string"
+        },
+        "actual": {
+          "title": "Actual",
+          "type": "string"
+        },
+        "fields": {
+          "items": {
+            "$ref": "#/$defs/FieldDiff"
+          },
+          "title": "Fields",
+          "type": "array"
+        },
+        "whitespace_only": {
+          "default": false,
+          "title": "Whitespace Only",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "source",
+        "name",
+        "line",
+        "expected",
+        "actual"
+      ],
+      "title": "Difference",
+      "type": "object"
+    },
+    "FieldDiff": {
+      "additionalProperties": false,
+      "description": "One differing field inside one differing record line (only when a record layout is supplied).",
+      "properties": {
+        "field": {
+          "title": "Field",
+          "type": "string"
+        },
+        "expected": {
+          "title": "Expected",
+          "type": "string"
+        },
+        "actual": {
+          "title": "Actual",
+          "type": "string"
+        }
+      },
+      "required": [
+        "field",
+        "expected",
+        "actual"
+      ],
+      "title": "FieldDiff",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Comparator output for one test case and one code version.",
+  "properties": {
+    "schema_version": {
+      "const": "0.1-draft",
+      "default": "0.1-draft",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "run_id": {
+      "title": "Run Id",
+      "type": "string"
+    },
+    "case_id": {
+      "title": "Case Id",
+      "type": "string"
+    },
+    "code_version": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Code Version"
+    },
+    "verdict": {
+      "enum": [
+        "INFRA_ERROR",
+        "REFERENCE_INVALID",
+        "PY_TIMEOUT",
+        "PY_OUTPUT_LIMIT",
+        "PY_RUNTIME_ERROR",
+        "MISMATCH_EXIT",
+        "MISMATCH_OUTPUT",
+        "MISMATCH_FILE",
+        "MATCH_WHITESPACE_ONLY",
+        "MATCH"
+      ],
+      "title": "Verdict",
+      "type": "string"
+    },
+    "input_sha256": {
+      "title": "Input Sha256",
+      "type": "string"
+    },
+    "checks": {
+      "items": {
+        "$ref": "#/$defs/Check"
+      },
+      "title": "Checks",
+      "type": "array"
+    },
+    "differences": {
+      "items": {
+        "$ref": "#/$defs/Difference"
+      },
+      "title": "Differences",
+      "type": "array"
+    },
+    "warnings": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Warnings",
+      "type": "array"
+    },
+    "normalisation": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Normalisation",
+      "type": "array"
+    }
+  },
+  "required": [
+    "run_id",
+    "case_id",
+    "verdict",
+    "input_sha256",
+    "checks"
+  ],
+  "title": "Comparison",
+  "type": "object"
+}
