@@ -1,8 +1,72 @@
 {
   "schema_version": "1.0",
-  "python_source": "# generated candidate",
-  "rules": [],
-  "mappings": [],
+  "python_source": "# Candidate translation. Must pass AST validation before execution.",
+  "rules": [
+    {
+      "id": "R1",
+      "description": "Orders of at least 1000 receive free shipping; all other orders pay 50.",
+      "cobol_lines": [
+        {
+          "start": 10,
+          "end": 15
+        }
+      ],
+      "assumptions": []
+    }
+  ],
+  "mappings": [
+    {
+      "python_lines": [
+        1,
+        1
+      ],
+      "cobol_lines": [
+        {
+          "start": 10,
+          "end": 15
+        }
+      ],
+      "rule_ids": [
+        "R1"
+      ],
+      "note": "Illustrative fixture mapping; replace with actual generated Python line ranges."
+    }
+  ],
+  "variables": [
+    {
+      "cobol_name": "WS-ORDER-AMOUNT",
+      "python_name": "order_amount",
+      "pic": "9(4)",
+      "int_digits": 4,
+      "scale": 0,
+      "signed": false
+    },
+    {
+      "cobol_name": "WS-SHIPPING-FEE",
+      "python_name": "shipping_fee",
+      "pic": "9(2)",
+      "int_digits": 2,
+      "scale": 0,
+      "signed": false
+    },
+    {
+      "cobol_name": "WS-TOTAL",
+      "python_name": "total",
+      "pic": "9(4)",
+      "int_digits": 4,
+      "scale": 0,
+      "signed": false
+    },
+    {
+      "cobol_name": "WS-STATUS",
+      "python_name": "status",
+      "pic": "X(16)",
+      "int_digits": 0,
+      "scale": 0,
+      "signed": false
+    }
+  ],
+  "assumptions": [],
   "unsupported": [],
   "uncertain": []
 }

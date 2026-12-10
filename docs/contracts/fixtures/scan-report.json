@@ -1,0 +1,91 @@
+{
+  "schema_version": "1.0",
+  "source_sha256": "4176698e4a14ca05b0a345f50fd2edce5724adb09a9a562fc922df9e759b6c28",
+  "source_format": "fixed",
+  "overall_status": "SUPPORTED",
+  "data_items": [
+    {
+      "level": 1,
+      "name": "WS-ORDER-AMOUNT",
+      "pic": "9(4)",
+      "line": 5,
+      "usage": "DISPLAY",
+      "signed": false,
+      "integer_digits": 4,
+      "scale": 0,
+      "storage_length": 4
+    },
+    {
+      "level": 1,
+      "name": "WS-SHIPPING-FEE",
+      "pic": "9(2)",
+      "line": 6,
+      "usage": "DISPLAY",
+      "signed": false,
+      "integer_digits": 2,
+      "scale": 0,
+      "storage_length": 2
+    },
+    {
+      "level": 1,
+      "name": "WS-TOTAL",
+      "pic": "9(4)",
+      "line": 7,
+      "usage": "DISPLAY",
+      "signed": false,
+      "integer_digits": 4,
+      "scale": 0,
+      "storage_length": 4
+    },
+    {
+      "level": 1,
+      "name": "WS-STATUS",
+      "pic": "X(16)",
+      "line": 8,
+      "usage": "DISPLAY",
+      "signed": false,
+      "integer_digits": 0,
+      "scale": 0,
+      "storage_length": 16
+    }
+  ],
+  "conditions": [
+    {
+      "condition_id": "C1",
+      "line": 10,
+      "expression": "WS-ORDER-AMOUNT >= 1000",
+      "variables": [
+        "WS-ORDER-AMOUNT"
+      ],
+      "operators": [
+        ">="
+      ],
+      "literals": [
+        "1000"
+      ]
+    }
+  ],
+  "findings": [
+    {
+      "line": 10,
+      "statement": "IF WS-ORDER-AMOUNT >= 1000",
+      "status": "SUPPORTED",
+      "reason": "Simple numeric comparison against an integer literal."
+    }
+  ],
+  "executable_lines": [
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19
+  ],
+  "unsupported_constructs": [],
+  "uncertain_constructs": []
+}

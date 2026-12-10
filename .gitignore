@@ -1,4 +1,5 @@
 
+
 .env\n.venv/\n__pycache__/\n.pytest_cache/\nnode_modules/\ndist/\n*.db\nartifacts/\n
 frontend/node_modules/
 frontend/dist/
@@ -24,3 +25,13 @@ artifacts/
 
 
 backend/runs/
+
+.env
+.venv/
+__pycache__/
+.pytest_cache/
+node_modules/
+dist/
+*.db
+artifacts/
+
