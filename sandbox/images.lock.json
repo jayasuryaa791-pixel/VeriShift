@@ -1,0 +1,15 @@
+{
+  "_comment": "Base image digests are pinned. Apt packages installed inside the COBOL image are not fully version-pinned; the build checks the GnuCOBOL version.",
+  "cobol": {
+    "tag": "verishift-cobol:dev",
+    "base": "ubuntu:24.04",
+    "digest": "sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391",
+    "expect_cobc": "3.1.2"
+  },
+  "python": {
+    "tag": "verishift-python:dev",
+    "base": "python:3.12-slim",
+    "digest": "sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016",
+    "expect_py": "3.12"
+  }
+}
