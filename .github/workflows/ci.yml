@@ -31,11 +31,15 @@ jobs:
     name: unit, contract and native tests
     runs-on: ubuntu-24.04       # same Ubuntu release as sandbox/cobol/Dockerfile, so gnucobol3 is the same package
     timeout-minutes: 15
-    env:
-      # Keep test-generated state out of the checkout (the default database is ./verishift.db).
-      DATABASE_URL: sqlite:///${{ runner.temp }}/verishift-ci.db
-      ARTIFACTS_DIR: ${{ runner.temp }}/verishift-runs
     steps:
+      # Keep test-generated state out of the checkout (the default database is ./verishift.db). The `runner` context
+      # is not available in job-level `env:`, so the paths are exported from $RUNNER_TEMP in the job's first step;
+      # $GITHUB_ENV makes them visible to every later step. Each job gets its own runner and its own RUNNER_TEMP.
+      - name: Point test state at the runner temp directory
+        run: |
+          echo "DATABASE_URL=sqlite:///${RUNNER_TEMP}/verishift-ci.db" >> "$GITHUB_ENV"
+          echo "ARTIFACTS_DIR=${RUNNER_TEMP}/verishift-runs" >> "$GITHUB_ENV"
+
       - uses: actions/checkout@v4
         with:
           persist-credentials: false   # nothing here pushes or needs authenticated git
@@ -119,10 +123,15 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && inputs.docker_integration
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    env:
-      DATABASE_URL: sqlite:///${{ runner.temp }}/verishift-ci.db
-      ARTIFACTS_DIR: ${{ runner.temp }}/verishift-runs
     steps:
+      # Keep test-generated state out of the checkout (the default database is ./verishift.db). The `runner` context
+      # is not available in job-level `env:`, so the paths are exported from $RUNNER_TEMP in the job's first step;
+      # $GITHUB_ENV makes them visible to every later step. Each job gets its own runner and its own RUNNER_TEMP.
+      - name: Point test state at the runner temp directory
+        run: |
+          echo "DATABASE_URL=sqlite:///${RUNNER_TEMP}/verishift-ci.db" >> "$GITHUB_ENV"
+          echo "ARTIFACTS_DIR=${RUNNER_TEMP}/verishift-runs" >> "$GITHUB_ENV"
+
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
