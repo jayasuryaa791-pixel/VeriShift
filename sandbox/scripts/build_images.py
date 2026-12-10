@@ -35,6 +35,13 @@ def build_cmd(key: str, entry: dict) -> list[str]:
     return cmd + ["-t", entry["tag"], str(CONTEXTS[key])]
 
 
+def build_commands(lock: dict) -> dict[str, list[str]]:
+    """{image tag: docker build command} for every image in the lock file, digest-pinned where a digest is recorded.
+
+    The Docker integration tests use this too, so that they exercise the same images this script builds."""
+    return {e["tag"]: build_cmd(k, e) for k, e in lock.items() if isinstance(e, dict)}
+
+
 def unpinned(lock: dict) -> list[str]:
     return [k for k, v in lock.items() if isinstance(v, dict) and not v.get("digest")]
 

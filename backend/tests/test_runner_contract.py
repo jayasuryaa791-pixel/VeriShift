@@ -1,5 +1,5 @@
-"""Validates the runner JSON fixtures against the Pydantic contract and
-exports the JSON Schema to docs/contracts/runner.schema.json.
+"""Validates the runner JSON fixtures against the Pydantic contract and checks that
+docs/contracts/runner.schema.json equals the JSON Schema generated from the model (compares only; never writes it).
 
 Run from the repo root:  python -m pytest backend/tests/test_runner_contract.py
 Fixture values (hashes, durations, image digests) are PLACEHOLDERS, not measurements.
@@ -56,9 +56,10 @@ def test_missing_required_field_rejected():
 
 
 def test_export_json_schema():
+    # Compare, do not write: running the tests must not modify tracked files. Regenerate with
+    # `python sandbox/scripts/export_contracts.py` when the model changes.
     out = ROOT / "docs" / "contracts" / "runner.schema.json"
-    out.write_text(json.dumps(RunnerResult.model_json_schema(), indent=2) + "\n")
-    assert out.exists()
+    assert out.read_text(encoding="utf-8") == json.dumps(RunnerResult.model_json_schema(), indent=2, ensure_ascii=False) + "\n"
 
 
 # ---- schema 1.1 (stdout_sha256 / stdout_raw_b64) and invariants -------------------------------
@@ -83,7 +84,8 @@ def test_1_1_fixture_roundtrips_and_exposes_bytes():
 
 def test_1_1_invalid_utf8_fixture_keeps_exact_bytes():
     r = RunnerResult.model_validate(load("runner_python_ok_invalid_utf8_v11.json"))
-    assert r.stdout_bytes() == b"PREMIUM-FLAG=\xff\n" and "�" in r.stdout
+    assert r.stdout_bytes() == b"PREMIUM-FLAG=\xff\n"
+    assert r.stdout == "PREMIUM-FLAG=\uFFFD\n"
 
 
 def test_two_different_invalid_sequences_have_equal_text_but_different_hashes():

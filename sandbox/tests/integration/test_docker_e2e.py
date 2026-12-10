@@ -2,10 +2,14 @@
 
 STATUS: written but NOT RUN by the author (the authoring sandbox had no Docker daemon).
 Treat them as unverified until you run them. They build the two images, so the first run is slow.
+The images are built with the commands of sandbox/scripts/build_images.py (digest-pinned bases from
+sandbox/images.lock.json), never with a plain `docker build`, which would overwrite them with floating-tag builds.
 
 Run (from repo root):   python -m pytest sandbox/tests/integration -m integration -v
 """
+import json
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -18,6 +22,9 @@ ROOT = Path(__file__).resolve().parents[3]
 DATA = ROOT / "sandbox" / "tests" / "data"
 CFG = rc.RunnerConfig(timeout_s=20.0)
 
+sys.path.insert(0, str(ROOT / "sandbox" / "scripts"))
+import build_images as bi  # noqa: E402
+
 
 def docker(*args, **kw):
     return subprocess.run(["docker", *args], capture_output=True, text=True, **kw)
@@ -25,8 +32,13 @@ def docker(*args, **kw):
 
 @pytest.fixture(scope="module")
 def images():
-    for tag, ctx in ((CFG.cobol_image, "sandbox/cobol"), (CFG.python_image, "sandbox/python")):
-        cp = docker("build", "-t", tag, str(ROOT / ctx), timeout=1800)
+    # Same commands as `python sandbox/scripts/build_images.py`: digest-pinned bases when images.lock.json records
+    # them (floating tag plus a warning from that script when it does not). Do NOT `docker build` the contexts
+    # directly here: that uses the Dockerfiles' floating-tag defaults and retags the pinned images.
+    cmds = bi.build_commands(json.loads(bi.LOCK.read_text()))
+    for tag in (CFG.cobol_image, CFG.python_image):
+        assert tag in cmds, f"RunnerConfig uses image {tag}, but images.lock.json does not build it"
+        cp = docker(*cmds[tag][1:], timeout=1800)
         assert cp.returncode == 0, cp.stderr[-2000:]
 
 
