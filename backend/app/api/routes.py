@@ -1,9 +1,9 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import json
 from typing import Any, Literal
 from uuid import uuid4
-
+from pathlib import Path
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import PlainTextResponse, StreamingResponse
 from sqlalchemy.orm import Session
@@ -223,8 +223,24 @@ def get_run_code(
     target_version = version if version is not None else versions[-1]
     entry = _CODE_VERSIONS.get((run_id, target_version))
     if not entry:
-        raise _api_error(404, "code_version_not_found", f"Version {target_version} not found for run '{run_id}'")
-
+        db_ver = (
+            db.query(CodeVersion)
+            .filter(CodeVersion.run_id == run_id, CodeVersion.version == target_version)
+            .first()
+        )
+        if db_ver and db_ver.source_path:
+            try:
+                source_text = Path(db_ver.source_path).read_text(encoding="utf-8")
+            except OSError:
+                source_text = "# Candidate Python translation\n"
+            entry = {
+                "version": target_version,
+                "source": source_text,
+                "mappings": json.loads(db_ver.mappings_json or "[]"),
+            }
+            _CODE_VERSIONS[(run_id, target_version)] = entry
+        else:
+            raise _api_error(404, "code_version_not_found", f"Version {target_version} not found for run '{run_id}'")
     return {
         "version": target_version,
         "source": entry["source"],

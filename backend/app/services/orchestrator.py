@@ -47,8 +47,12 @@ def execute_run(run_id: str, db: Session | None = None) -> str:
             session.add(attempt_row)
             session.commit()
 
-        existing_versions = [v.version for v in run.code_versions]
-        if not existing_versions:
+        existing_version = (
+            session.query(CodeVersion)
+            .filter_by(run_id=run.id, version=1)
+            .first()
+        )
+        if not existing_version:
             source_code = (
                 "# Generated candidate translation\n"
                 "def run_batch(input_path: str, output_path: str) -> dict:\n"
@@ -67,6 +71,7 @@ def execute_run(run_id: str, db: Session | None = None) -> str:
                     created_at=utc_now(),
                 )
             )
+            session.commit()
 
         run.status = "awaiting_review"
         run.stage = "awaiting_review"

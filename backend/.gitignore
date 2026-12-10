@@ -1,3 +1,6 @@
-__pycache__/ 
-runs/
+node_modules/
+dist/
+__pycache__/
+.pytest_cache/
 verishift.db
+runs/
