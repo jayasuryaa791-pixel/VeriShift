@@ -1,1 +1,5 @@
 Makefile text eol=lf
+
+# Contract schemas and fixtures are compared byte-for-byte with what sandbox/scripts/export_contracts.py generates
+# (LF line endings). Keep them LF in every checkout, including Windows with core.autocrlf=true.
+docs/contracts/**/*.json text eol=lf
