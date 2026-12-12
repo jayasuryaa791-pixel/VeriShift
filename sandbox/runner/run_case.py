@@ -11,11 +11,16 @@ chosen value. Status-mapping rules marked OPEN need agreement with M3/M4 and the
 
 CLI (prints one JSON object to stdout; exit 3 if a container could not be removed):
   python sandbox/runner/run_case.py compile --source P.cbl --workdir DIR
-  python sandbox/runner/run_case.py cobol   --run-id R --case-id C --input IN --workdir DIR
+  python sandbox/runner/run_case.py cobol   --run-id R --case-id C --input IN --workdir DIR [--stdin]
   python sandbox/runner/run_case.py python  --run-id R --case-id C --input IN --code X.py \
-                                            --code-version 1 --workdir DIR
+                                            --code-version 1 --workdir DIR [--stdin]
   python sandbox/runner/run_case.py cleanup          # remove ALL containers labelled verishift.managed=true
                                                      # (only when no run is in progress)
+
+INPUT: the input file is always mounted read-only at /work/in/input.dat (COBOL: ASSIGN TO "INFILE" via
+DD_INFILE; Python: VERISHIFT_INPUT). With --stdin (stdin=True in the API) the SAME bytes are also written to
+the program's standard input (`docker run -i`), for programs that read with ACCEPT / sys.stdin. Without it,
+stdin is empty, as before. input_sha256 is the hash of exactly those bytes.
 """
 from __future__ import annotations
 
@@ -54,6 +59,10 @@ MANAGED_LABEL = "verishift.managed=true"
 EFBIG = 27           # errno 'File too large' (raised when RLIMIT_FSIZE is hit and SIGXFSZ is ignored)
 SIGXFSZ_EXIT = 153   # 128 + 25: process killed by SIGXFSZ (RLIMIT_FSIZE exceeded)
 META_FILE = "uncaught.json"
+READY_FILE = "ready"   # written by verishift_run.py once its output and meta folders proved writable
+NOT_READY_NOTE = (b"[verishift-runner] infra_error: the launcher's readiness marker is missing: the output or meta "
+                  b"folder was not writable from the container (or the launcher did not start), so the candidate's "
+                  b"result cannot be trusted\n")
 
 
 @dataclass(frozen=True)
@@ -115,6 +124,9 @@ def _hardening(cfg: RunnerConfig, name: str, noexec_tmp: bool, fsize_bytes: int)
     tmpfs = f"/work/tmp:rw,size={cfg.tmpfs_mb}m" + (",noexec" if noexec_tmp else "")
     return [
         *cfg.docker_cmd, "run", "--rm", "--name", name,
+        # The images are built locally (sandbox/scripts/build_images.py). Never fetch a same-named image from a
+        # registry: a missing image must fail as infra_error ("No such image"), not be pulled.
+        "--pull", "never",
         "--label", MANAGED_LABEL,
         "--network", "none",
         "--read-only",
@@ -143,9 +155,11 @@ def build_compile_cmd(cfg: RunnerConfig, name: str, src_dir: Path, src_name: str
     ]
 
 
-def build_cobol_run_cmd(cfg: RunnerConfig, name: str, bin_dir: Path, input_file: Path, out_dir: Path) -> list[str]:
+def build_cobol_run_cmd(cfg: RunnerConfig, name: str, bin_dir: Path, input_file: Path, out_dir: Path,
+                        stdin: bool = False) -> list[str]:
     return [
         *_hardening(cfg, name, noexec_tmp=False, fsize_bytes=cfg.output_file_cap_bytes),  # binary is on a ro bind mount
+        *(["-i"] if stdin else []),
         "-e", f"{cfg.assign_env}=/work/in/input.dat",
         *_mount(bin_dir, "/work/bin", readonly=True),
         *_mount(input_file, "/work/in/input.dat", readonly=True),
@@ -157,9 +171,10 @@ def build_cobol_run_cmd(cfg: RunnerConfig, name: str, bin_dir: Path, input_file:
 
 
 def build_python_run_cmd(cfg: RunnerConfig, name: str, code_file: Path, harness_dir: Path,
-                         input_file: Path, out_dir: Path, meta_dir: Path) -> list[str]:
+                         input_file: Path, out_dir: Path, meta_dir: Path, stdin: bool = False) -> list[str]:
     return [
         *_hardening(cfg, name, noexec_tmp=True, fsize_bytes=cfg.output_file_cap_bytes),
+        *(["-i"] if stdin else []),
         "-e", "PYTHONPATH=/work/harness",
         "-e", "PYTHONDONTWRITEBYTECODE=1",
         "-e", "VERISHIFT_INPUT=/work/in/input.dat",
@@ -242,8 +257,11 @@ class ContainerOutcome:
 
 
 class ContainerRunner(Protocol):
+    # stdin_data: bytes for the program's standard input. RunnerEngine passes it ONLY in stdin mode, so a runner
+    # written before stdin support (signature without stdin_data) still works for file-input runs.
     def run(self, argv: Sequence[str], name: str, timeout_s: float, cap_bytes: int,
-            watch: Optional[Callable[[], Optional[str]]] = None) -> ContainerOutcome: ...
+            watch: Optional[Callable[[], Optional[str]]] = None,
+            stdin_data: Optional[bytes] = None) -> ContainerOutcome: ...
     def image_id(self, image: str) -> str: ...
     def remove_labelled(self) -> list[str]: ...
 
@@ -327,12 +345,33 @@ class SubprocessContainerRunner:
 
     # -- main entry ------------------------------------------------------------
     def run(self, argv: Sequence[str], name: str, timeout_s: float, cap_bytes: int,
-            watch: Optional[Callable[[], Optional[str]]] = None) -> ContainerOutcome:
+            watch: Optional[Callable[[], Optional[str]]] = None,
+            stdin_data: Optional[bytes] = None) -> ContainerOutcome:
+        """stdin_data None: the program's stdin is empty (DEVNULL). Otherwise exactly these bytes are written to
+        it and the pipe is then closed (EOF). The argv must then contain `docker run -i` for the bytes to reach
+        the container; build_*_run_cmd(stdin=True) adds it."""
         try:
-            proc = subprocess.Popen(list(argv), stdin=subprocess.DEVNULL,
+            proc = subprocess.Popen(list(argv),
+                                    stdin=subprocess.DEVNULL if stdin_data is None else subprocess.PIPE,
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         except OSError as exc:
             return ContainerOutcome(infra_error=f"cannot start docker: {exc}")
+
+        feeder: Optional[threading.Thread] = None
+        if stdin_data is not None:
+            def feed() -> None:
+                # A separate thread, so a program that never reads stdin cannot block the timeout loop below.
+                try:
+                    proc.stdin.write(stdin_data)
+                except OSError:  # BrokenPipeError included: the program exited or closed stdin early
+                    pass
+                finally:
+                    try:
+                        proc.stdin.close()
+                    except OSError:
+                        pass
+            feeder = threading.Thread(target=feed, daemon=True)
+            feeder.start()
 
         bufs = {"out": bytearray(), "err": bytearray()}
         trunc = {"out": False, "err": False}
@@ -386,6 +425,8 @@ class SubprocessContainerRunner:
             proc.wait()
         for t in threads:
             t.join(timeout=5)
+        if feeder is not None:
+            feeder.join(timeout=5)
         if exceeded.is_set() and not output_limit:  # cap hit that raced with a normal exit
             output_limit, reason = True, "captured stdout/stderr exceeded the cap"
 
@@ -545,6 +586,15 @@ def read_uncaught(meta_dir: Path) -> Optional[dict]:
         return {}
 
 
+def launcher_ready(meta_dir: Path) -> bool:
+    """True if verishift_run.py wrote its readiness marker (a regular file, not a symlink)."""
+    p = Path(meta_dir) / READY_FILE
+    try:
+        return not p.is_symlink() and p.is_file()
+    except OSError:
+        return False
+
+
 @dataclass
 class CompileOutcome:
     status: str                      # 'ok' | 'compile_error' | 'infra_error'
@@ -632,15 +682,23 @@ class RunnerEngine:
             image_digest=image_id, limits=self.cfg.limits(), compile=compile_info,
         )
 
-    def _execute(self, impl: str, argv, name, out_dir: Path, meta_dir: Optional[Path] = None):
+    def _execute(self, impl: str, argv, name, out_dir: Path, meta_dir: Optional[Path] = None,
+                 stdin_data: Optional[bytes] = None):
         cfg = self.cfg
         watch = OutputWatch(out_dir, cfg.output_total_cap_bytes, cfg.output_max_files, cfg.output_file_cap_bytes)
+        extra = {} if stdin_data is None else {"stdin_data": stdin_data}  # see ContainerRunner.run
         t0 = time.monotonic()
-        o = self.containers.run(argv, name, cfg.timeout_s, cfg.output_cap_bytes, watch=watch.check)
+        o = self.containers.run(argv, name, cfg.timeout_s, cfg.output_cap_bytes, watch=watch.check, **extra)
         duration_ms = int((time.monotonic() - t0) * 1000)
         self._note_cleanup(name, o)
         uncaught = read_uncaught(meta_dir) if meta_dir is not None else None
         status, code = map_status(impl, o, uncaught)
+        if impl == "python" and meta_dir is not None and status != "infra_error" and not launcher_ready(meta_dir):
+            # Fail closed: without the marker the launcher could not write its folders (or never started), so an
+            # exit code, a missing uncaught record or missing output files would be misread as program behaviour.
+            # The note goes FIRST so it survives truncation of stderr by consumers.
+            status = "infra_error"
+            o = ContainerOutcome(**{**o.__dict__, "stderr": NOT_READY_NOTE + o.stderr})
         files: list[OutputFile] = []
         if status != "infra_error":
             if status == "ok" and watch.check():  # final check: limits crossed between polls / at exit
@@ -649,10 +707,20 @@ class RunnerEngine:
         return o, status, code, files, duration_ms
 
     # -- COBOL case ----------------------------------------------------------------
-    def run_cobol_case(self, comp: CompileOutcome, input_file: Path, run_id: str, case_id: str) -> RunnerResult:
-        _check_id(run_id, "run_id"); _check_id(case_id, "case_id")
+    @staticmethod
+    def _input(input_file: Path, stdin: bool) -> tuple[Path, str, Optional[bytes]]:
+        """(resolved path, input_sha256, stdin bytes or None). In stdin mode the file is read ONCE and the hash is
+        taken from the very bytes that will be written to stdin, so the recorded hash is of what was sent."""
         input_file = Path(input_file).resolve()
-        input_sha = sha256_file(input_file)
+        if not stdin:
+            return input_file, sha256_file(input_file), None
+        data = input_file.read_bytes()
+        return input_file, hashlib.sha256(data).hexdigest(), data
+
+    def run_cobol_case(self, comp: CompileOutcome, input_file: Path, run_id: str, case_id: str, *,
+                       stdin: bool = False) -> RunnerResult:
+        _check_id(run_id, "run_id"); _check_id(case_id, "case_id")
+        input_file, input_sha, stdin_data = self._input(input_file, stdin)
         info = CompileInfo(flags=comp.flags, log_path=comp.log_path)
         if comp.status != "ok":
             return self._result(run_id=run_id, case_id=case_id, impl="cobol", code_version=None,
@@ -661,25 +729,26 @@ class RunnerEngine:
                                 files=[], input_sha=input_sha, duration_ms=0, image_id=comp.image_id, compile_info=info)
         out_dir = _fresh_dir(self.workdir / "cases" / case_id / "cobol" / "out")
         name = f"verishift-co-{uuid.uuid4().hex[:8]}"
-        argv = build_cobol_run_cmd(self.cfg, name, Path(comp.bin_dir), input_file, out_dir)
-        o, status, code, files, ms = self._execute("cobol", argv, name, out_dir)
+        argv = build_cobol_run_cmd(self.cfg, name, Path(comp.bin_dir), input_file, out_dir, stdin=stdin)
+        o, status, code, files, ms = self._execute("cobol", argv, name, out_dir, stdin_data=stdin_data)
         return self._result(run_id=run_id, case_id=case_id, impl="cobol", code_version=None, status=status,
                             exit_code=code, stdout_raw=o.stdout, stderr=_decode(o.stderr),
                             stdout_trunc=o.stdout_truncated, stderr_trunc=o.stderr_truncated, files=files,
                             input_sha=input_sha, duration_ms=ms, image_id=comp.image_id, compile_info=info)
 
     # -- Python case ---------------------------------------------------------------
-    def run_python_case(self, code_file: Path, code_version: int, input_file: Path, run_id: str, case_id: str) -> RunnerResult:
+    def run_python_case(self, code_file: Path, code_version: int, input_file: Path, run_id: str, case_id: str, *,
+                        stdin: bool = False) -> RunnerResult:
         _check_id(run_id, "run_id"); _check_id(case_id, "case_id")
         code_file = Path(code_file).resolve()
-        input_file = Path(input_file).resolve()
-        input_sha = sha256_file(input_file)
+        input_file, input_sha, stdin_data = self._input(input_file, stdin)
         base = self.workdir / "cases" / case_id / "python" / f"v{int(code_version)}"
         out_dir = _fresh_dir(base / "out")
         meta_dir = _fresh_dir(base / "meta")  # separate from out/: never counted as program output
         name = f"verishift-py-{uuid.uuid4().hex[:8]}"
-        argv = build_python_run_cmd(self.cfg, name, code_file, self.harness_dir, input_file, out_dir, meta_dir)
-        o, status, code, files, ms = self._execute("python", argv, name, out_dir, meta_dir)
+        argv = build_python_run_cmd(self.cfg, name, code_file, self.harness_dir, input_file, out_dir, meta_dir,
+                                    stdin=stdin)
+        o, status, code, files, ms = self._execute("python", argv, name, out_dir, meta_dir, stdin_data=stdin_data)
         return self._result(run_id=run_id, case_id=case_id, impl="python", code_version=int(code_version), status=status,
                             exit_code=code, stdout_raw=o.stdout, stderr=_decode(o.stderr),
                             stdout_trunc=o.stdout_truncated, stderr_trunc=o.stderr_truncated, files=files,
@@ -703,6 +772,8 @@ def _cli(argv: Optional[Sequence[str]] = None) -> int:
             p.add_argument("--run-id", required=True)
             p.add_argument("--case-id", required=True)
             p.add_argument("--input", required=True)
+            p.add_argument("--stdin", action="store_true",
+                           help="also write the input bytes to the program's standard input")
         if cmd == "python":
             p.add_argument("--code", required=True)
             p.add_argument("--code-version", type=int, required=True)
@@ -726,9 +797,10 @@ def _cli(argv: Optional[Sequence[str]] = None) -> int:
     else:
         if a.cmd == "cobol":
             comp = CompileOutcome.from_json(json.loads((eng.workdir / "compile.json").read_text(encoding="utf-8")))
-            res = eng.run_cobol_case(comp, Path(a.input), a.run_id, a.case_id)
+            res = eng.run_cobol_case(comp, Path(a.input), a.run_id, a.case_id, stdin=a.stdin)
         else:
-            res = eng.run_python_case(Path(a.code), a.code_version, Path(a.input), a.run_id, a.case_id)
+            res = eng.run_python_case(Path(a.code), a.code_version, Path(a.input), a.run_id, a.case_id,
+                                      stdin=a.stdin)
         print(res.model_dump_json())
         rc = 0
     if eng.cleanup_failures:

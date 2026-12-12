@@ -17,8 +17,17 @@ Behaviour
 The host runner reads uncaught.json from a SEPARATE directory (not the output directory), so the
 record is never mistaken for program output. LIMITATIONS: the candidate could forge or delete
 the record; this is accepted because the threat model is accidents, not a hostile program
-(plan 9.1). If the meta dir is unset or unwritable the exception cannot be recorded; the process
-still exits 1 and the runner will then report 'ok' with exit_code 1 (a stderr note is printed).
+(plan 9.1).
+
+Readiness check (fail closed). BEFORE the candidate runs, the launcher checks that its writable folders work:
+  1. if $VERISHIFT_OUTPUT_DIR is set: create and delete a probe file there (the candidate's output folder);
+  2. write $VERISHIFT_META_DIR/ready (only after step 1 succeeded).
+If either step fails, a fixed note goes to stderr and the launcher exits READINESS_EXIT WITHOUT running the
+candidate. The host runner treats a finished Python run with no 'ready' marker as infra_error, so an unwritable
+folder can never be reported as a program result (observed: Docker Desktop on Windows fails writes into deep
+bind-mount paths with EIO, which used to turn an uncaught exception into 'ok' with exit_code 1 and lose the
+program's output files). If the candidate itself deletes the marker, the run also becomes infra_error: that
+fails closed, which is acceptable.
 """
 from __future__ import annotations
 
@@ -29,7 +38,33 @@ import sys
 import traceback
 
 META_FILE = "uncaught.json"
+READY_FILE = "ready"
+PROBE_FILE = ".verishift_write_probe"
 ENV_META_DIR = "VERISHIFT_META_DIR"
+ENV_OUTPUT_DIR = "VERISHIFT_OUTPUT_DIR"
+READINESS_EXIT = 3   # informational only: the host decides from the missing marker, not from this code
+
+
+def _preflight() -> bool:
+    """True if the output folder (when configured) and the meta folder are writable; writes the 'ready' marker."""
+    out_dir = os.environ.get(ENV_OUTPUT_DIR)
+    meta_dir = os.environ.get(ENV_META_DIR)
+    if not meta_dir:
+        sys.stderr.write("[verishift_run] readiness check failed: VERISHIFT_META_DIR not set; candidate NOT run\n")
+        return False
+    try:
+        if out_dir:
+            probe = os.path.join(out_dir, PROBE_FILE)
+            with open(probe, "w", encoding="utf-8") as fh:
+                fh.write("probe")
+            os.remove(probe)
+        with open(os.path.join(meta_dir, READY_FILE), "w", encoding="utf-8") as fh:
+            fh.write("ready")
+    except OSError as err:
+        sys.stderr.write(f"[verishift_run] readiness check failed: runner folder not writable ({err}); "
+                         "candidate NOT run\n")
+        return False
+    return True
 
 
 def _record(exc: BaseException) -> None:
@@ -53,6 +88,8 @@ def main(argv: list[str]) -> int:
     if len(argv) != 2:
         sys.stderr.write("usage: verishift_run.py <candidate.py>\n")
         return 2
+    if not _preflight():
+        return READINESS_EXIT
     try:
         runpy.run_path(argv[1], run_name="__main__")
     except SystemExit:

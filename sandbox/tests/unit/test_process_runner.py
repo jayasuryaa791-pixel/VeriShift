@@ -267,3 +267,34 @@ def test_remove_labelled_raises_when_docker_unreachable(env, monkeypatch):
     faults(monkeypatch, "ps_fails")
     with pytest.raises(RuntimeError):
         make(env).remove_labelled()
+
+
+# ---- milestone: stdin pass-through (fake docker client, REAL pipes) -------------------------
+
+def run_stdin(r, mode, data, timeout=10.0, cap=1_000_000):
+    (Path(os.environ["FAKE_DOCKER_STATE"]) / NAME).write_text("running")
+    return r.run([*DOCKER, "run", mode, NAME], NAME, timeout, cap, stdin_data=data)
+
+
+@pytest.mark.parametrize("data", [b"040.00\n025.50\n", b"a\r\nb\rc", b"\x00\xff\xfe", b""],
+                         ids=["lines", "crlf_cr", "binary", "empty"])
+def test_stdin_bytes_reach_the_program_unchanged(env, data):
+    o = run_stdin(make(env), "cat", data)
+    assert (o.exit_code, o.stdout) == (0, data)
+
+
+def test_without_stdin_data_the_program_sees_eof(env):
+    o = run(make(env), "cat")
+    assert (o.exit_code, o.stdout) == (0, b"")
+
+
+def test_program_that_ignores_large_stdin_does_not_hang_or_fail(env):
+    # 8 MiB is far above any pipe buffer; the feeder gets BrokenPipe/EOF and must swallow it.
+    o = run_stdin(make(env), "exit:0", b"x" * (8 * 1024 * 1024))
+    assert o.exit_code == 0 and not o.timed_out and o.infra_error is None
+
+
+def test_timeout_still_enforced_with_stdin(env):
+    r = make(env)
+    o = run_stdin(r, "sleep:30", b"data\n", timeout=0.5)
+    assert o.timed_out and o.exit_code is None and r.alive() == []
