@@ -114,3 +114,34 @@ def test_python_runs_via_launcher_with_meta_mount_separate_from_out():
     targets = {m.split("target=")[1].split(",")[0]: m for m in mounts(argv)}
     assert "/work/meta" in targets and not targets["/work/meta"].endswith(",readonly")
     assert targets["/work/meta"] != targets["/work/out"]
+
+
+# ---- milestone: no registry pulls, optional stdin -----------------------------
+
+ALL_THREE = [
+    rc.build_compile_cmd(CFG, "n", P / "src", "p.cbl", P / "bin"),
+    rc.build_cobol_run_cmd(CFG, "n", P / "bin", P / "in.dat", P / "out"),
+    rc.build_python_run_cmd(CFG, "n", P / "c.py", P / "harness", P / "in.dat", P / "out", P / "meta"),
+    rc.build_cobol_run_cmd(CFG, "n", P / "bin", P / "in.dat", P / "out", stdin=True),
+    rc.build_python_run_cmd(CFG, "n", P / "c.py", P / "harness", P / "in.dat", P / "out", P / "meta", stdin=True),
+]
+
+
+@pytest.mark.parametrize("argv", ALL_THREE, ids=["compile", "cobol", "python", "cobol_stdin", "python_stdin"])
+def test_never_pulls_from_a_registry(argv):
+    # A missing local image must fail (infra_error), never be fetched under the same name from a registry.
+    assert ("--pull", "never") in pairs(argv)
+    assert argv.index("--pull") < argv.index(CFG.cobol_image if CFG.cobol_image in argv else CFG.python_image)
+
+
+def test_stdin_flag_absent_by_default():
+    for argv in ALL_THREE[:3]:
+        assert "-i" not in argv and "--interactive" not in argv
+
+
+@pytest.mark.parametrize("argv,image", [
+    (ALL_THREE[3], CFG.cobol_image), (ALL_THREE[4], CFG.python_image)], ids=["cobol", "python"])
+def test_stdin_mode_adds_interactive_before_the_image_and_keeps_the_file_mount(argv, image):
+    assert argv.count("-i") == 1 and argv.index("-i") < argv.index(image)   # after the image it would be a program arg
+    assert "-t" not in argv and "--tty" not in argv                           # a TTY would alter the bytes
+    assert any("target=/work/in/input.dat,readonly" in m for m in mounts(argv))

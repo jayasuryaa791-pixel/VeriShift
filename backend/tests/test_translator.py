@@ -49,7 +49,7 @@ def test_translate_source_success(monkeypatch):
     monkeypatch.setattr(
         translator.genai,
         "Client",
-        lambda api_key: FakeClient(api_key, response=response),
+        lambda api_key, **kw: FakeClient(api_key, response=response),
     )
 
     result = translate_source("DISPLAY 'Hello'.")
@@ -83,7 +83,7 @@ def test_translate_source_invalid_json(monkeypatch):
     monkeypatch.setattr(
         translator.genai,
         "Client",
-        lambda api_key: FakeClient(api_key, response=response),
+        lambda api_key, **kw: FakeClient(api_key, response=response),
     )
 
     with pytest.raises(TranslationError):
@@ -97,7 +97,7 @@ def test_translate_source_api_error(monkeypatch):
     monkeypatch.setattr(
         translator.genai,
         "Client",
-        lambda api_key: FakeClient(
+        lambda api_key, **kw: FakeClient(
             api_key,
             error=RuntimeError("Simulated API failure"),
         ),
@@ -119,7 +119,7 @@ def test_translate_source_empty_response(monkeypatch):
     monkeypatch.setattr(
         translator.genai,
         "Client",
-        lambda api_key: FakeClient(api_key, response=response),
+        lambda api_key, **kw: FakeClient(api_key, response=response),
     )
 
     with pytest.raises(TranslationError, match="empty response"):
@@ -145,7 +145,7 @@ def test_translate_source_invalid_schema(monkeypatch):
     monkeypatch.setattr(
         translator.genai,
         "Client",
-        lambda api_key: FakeClient(api_key, response=response),
+        lambda api_key, **kw: FakeClient(api_key, response=response),
     )
 
     with pytest.raises(TranslationError):

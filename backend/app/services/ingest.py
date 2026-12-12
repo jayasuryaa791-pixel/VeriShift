@@ -69,6 +69,12 @@ def validate_upload(
     return FileValidationReport(valid=len(errors) == 0, errors=errors, warnings=warnings)
 
 
+def stored_file_path(project_id: str, file_id: str, filename: str, base_dir: Path | None = None) -> Path:
+    """Where persist_upload stores (project_id, file_id, filename). Readers use this to find a stored file."""
+    root = settings.artifacts_dir if base_dir is None else base_dir
+    return root / "projects" / project_id / "files" / file_id / sanitize_filename(filename)
+
+
 def persist_upload(
     project_id: str,
     file_id: str,
@@ -76,10 +82,7 @@ def persist_upload(
     data: bytes,
     base_dir: Path | None = None,
 ) -> tuple[str, str, int]:
-    root = settings.artifacts_dir if base_dir is None else base_dir
-    safe_name = sanitize_filename(filename)
-    target_dir = root / "projects" / project_id / "files" / file_id
-    target_dir.mkdir(parents=True, exist_ok=True)
-    target_path = target_dir / safe_name
+    target_path = stored_file_path(project_id, file_id, filename, base_dir)
+    target_path.parent.mkdir(parents=True, exist_ok=True)
     target_path.write_bytes(data)
     return str(target_path), compute_sha256(data), len(data)

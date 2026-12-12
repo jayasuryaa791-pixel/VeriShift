@@ -70,8 +70,24 @@ class RunStatusResponse(BaseModel):
     stage: str | None = None
     started_at: datetime | None = None
     verdict_counts: dict[str, int] = Field(default_factory=dict)
+    # The code version verdict_counts belong to: the reviewed one, else the LATEST one. None (and no counts) when
+    # that version has no current verification result (not run yet, in progress, failed or interrupted).
+    verdict_counts_code_version: int | None = None
+    # failed | not_verified | verification_failed | no_differences_observed | differences_found. What the
+    # executions showed; independent of any review decision (an accepted run with mismatches stays
+    # "differences_found").
+    verification_outcome: str | None = None
     code_version: int | None = None
     errors: list[dict[str, Any]] = Field(default_factory=list)
+    # H1: the CURRENT verification attempt of the reported version (never an older, successful one).
+    latest_verification: dict[str, Any] | None = None
+    # Pre-H1 evidence of a version that has no attempt: {legacy, reference_invalid_cases, infra_error_cases}.
+    legacy_verification: dict[str, Any] | None = None
+    acceptable: bool = False
+    acceptance_blockers: list[str] = Field(default_factory=list)
+    retry_allowed: bool = False
+    retry_blocked_reason: str | None = None
+    next_actions: list[str] = Field(default_factory=list)
 
 
 class RuleItem(BaseModel):
@@ -92,6 +108,19 @@ class CodeUpdateResponse(BaseModel):
     verification_run_status: str
 
 
+class VerifyRequest(BaseModel):
+    code_version: int = Field(ge=1)
+
+
+class VerifyResponse(BaseModel):
+    code_version: int
+    attempt_id: str
+    attempt_no: int
+    status: str
+    redispatched: bool = False
+    verification_run_status: str
+
+
 class ReviewCreateRequest(BaseModel):
     decision: Literal["accept", "reject"]
     code_version: int = Field(ge=1)
@@ -99,6 +128,21 @@ class ReviewCreateRequest(BaseModel):
     acknowledged_flags: list[str] = Field(default_factory=list)
 
 
+class ReviewVerification(BaseModel):
+    """What the reviewed code version's verification actually showed, returned with every review decision so an
+    acceptance can never be read as a successful verification when cases did not MATCH."""
+
+    code_version: int
+    test_cases: int
+    compared: int
+    all_match: bool  # True only when every test case was compared and every verdict is exactly MATCH
+    verdict_counts: dict[str, int] = Field(default_factory=dict)
+    non_match_cases: list[str] = Field(default_factory=list)
+
+
 class ReviewCreateResponse(BaseModel):
     review_id: str
+    # "accepted" only when all_match; "accepted_with_mismatches" when accepted despite candidate differences
+    # (MISMATCH_*, PY_*, MATCH_WHITESPACE_ONLY); "rejected". REFERENCE_INVALID / INFRA_ERROR are never accepted.
     status: str
+    verification: ReviewVerification | None = None

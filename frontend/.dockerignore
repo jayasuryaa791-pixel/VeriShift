@@ -1,0 +1,8 @@
+# Build context for the production web image: sources, package.json and package-lock.json only.
+# Dependencies are installed inside the image with `npm ci` from the lockfile; local installs and builds stay out.
+node_modules
+dist
+.vite
+*.log
+.env
+.env.*

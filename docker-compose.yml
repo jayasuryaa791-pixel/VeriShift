@@ -1,7 +1,100 @@
+# Runner images and the production web proxy (deployment layout B).
+#
+# Runner images: the base image and expected tool version come from sandbox/images.lock.json, so
+# `docker compose build cobol python-runner` builds the same digest-pinned images as
+# `python sandbox/scripts/build_images.py`. backend/tests/test_deploy_drift.py fails if the two drift apart.
+# The backend launches these images itself; they are never started by Compose.
+#
+# Web proxy (profile "proxy", so plain `docker compose build` / `up` behave as before):
+#   docker compose build web
+#   docker compose up -d web
+# nginx serves the production frontend and forwards /api to the backend, which runs on the host as the
+# verishift-backend systemd service on 127.0.0.1:8000. Host networking lets nginx reach that loopback listener
+# and see real client addresses (needed for per-IP rate limits). It is Linux-only.
+# Settings are ${...} values; keep them in their own file and pass it explicitly, e.g.
+#   docker compose --env-file /etc/verishift/web.env up -d web       (template: deploy/web.env.example)
+# rather than in the repository .env, which holds backend settings:
+#   VERISHIFT_DOMAIN            required, the public host name; no default is assumed
+#   VERISHIFT_TLS_MODE          tls (default) or acme-bootstrap (first certificate only, see deploy/nginx/templates/)
+#   VERISHIFT_BACKEND_UPSTREAM  default 127.0.0.1:8000
+# Host files it needs (Compose refuses to start if one is missing; it never creates them):
+#   /etc/verishift/htpasswd     Basic Auth users, bcrypt (htpasswd -B -c /etc/verishift/htpasswd <user>);
+#                               readable by the nginx worker, uid 101: chown root:101, chmod 0640
+#   /etc/letsencrypt            certificates, written by certbot on the host
+#   /var/www/certbot            ACME webroot, written by certbot on the host
+# The Docker socket is never mounted into this container.
 services:
   cobol:
-    build: ./sandbox/cobol
+    build:
+      context: ./sandbox/cobol
+      args:
+        BASE: ubuntu@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
+        EXPECT_COBC: "3.1.2"
     image: verishift-cobol:dev
   python-runner:
-    build: ./sandbox/python
+    build:
+      context: ./sandbox/python
+      args:
+        BASE: python@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+        EXPECT_PY: "3.12"
     image: verishift-python:dev
+
+  web:
+    profiles: ["proxy"]
+    build:
+      context: ./frontend
+    image: verishift-web:prod
+    network_mode: host
+    restart: unless-stopped
+    environment:
+      VERISHIFT_DOMAIN: ${VERISHIFT_DOMAIN:-}
+      VERISHIFT_BACKEND_UPSTREAM: ${VERISHIFT_BACKEND_UPSTREAM:-127.0.0.1:8000}
+      NGINX_ENVSUBST_TEMPLATE_DIR: /etc/nginx/templates/${VERISHIFT_TLS_MODE:-tls}
+      NGINX_ENVSUBST_FILTER: ^VERISHIFT_
+    volumes:
+      - type: bind
+        source: ./deploy/nginx/templates
+        target: /etc/nginx/templates
+        read_only: true
+      - type: bind
+        source: ./deploy/nginx/conf
+        target: /etc/nginx/verishift
+        read_only: true
+      - type: bind
+        source: /etc/verishift/htpasswd
+        target: /etc/nginx/auth/htpasswd
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /etc/letsencrypt
+        target: /etc/letsencrypt
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /var/www/certbot
+        target: /var/www/certbot
+        read_only: true
+        bind:
+          create_host_path: false
+    read_only: true
+    tmpfs:
+      - /etc/nginx/conf.d
+      - /var/cache/nginx
+      - /run
+    cap_drop: [ALL]
+    cap_add: [CHOWN, NET_BIND_SERVICE, SETGID, SETUID]
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/nginx-healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"

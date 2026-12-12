@@ -1,0 +1,13 @@
+# Nightly VeriShift backup. Enable with: systemctl enable --now verishift-backup.timer
+[Unit]
+Description=Nightly VeriShift backup
+Documentation=file:///opt/verishift/deploy/README.md
+
+[Timer]
+OnCalendar=*-*-* 03:15:00
+RandomizedDelaySec=15m
+# Catch up after the VM was off at the scheduled time.
+Persistent=true
+
+[Install]
+WantedBy=timers.target

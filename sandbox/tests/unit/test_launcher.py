@@ -12,7 +12,7 @@ import pytest
 LAUNCHER = Path(__file__).resolve().parents[2] / "harness" / "verishift_run.py"
 
 
-def run(tmp_path, body, meta=True):
+def run(tmp_path, body, meta=True, out=None):
     cand = tmp_path / "cand.py"
     cand.write_text(body)
     meta_dir = tmp_path / "meta"
@@ -20,6 +20,8 @@ def run(tmp_path, body, meta=True):
     env = {"PATH": "", "PYTHONDONTWRITEBYTECODE": "1"}
     if meta:
         env["VERISHIFT_META_DIR"] = str(meta_dir)
+    if out is not None:
+        env["VERISHIFT_OUTPUT_DIR"] = str(out)
     cp = subprocess.run([sys.executable, "-B", str(LAUNCHER), str(cand)], env=env, capture_output=True, text=True)
     rec = meta_dir / "uncaught.json"
     return cp, (json.loads(rec.read_text()) if rec.exists() else None)
@@ -75,17 +77,47 @@ def test_main_guard_runs_and_argv0_is_candidate(tmp_path):
     assert cp.stdout == "True\n"
 
 
-def test_without_meta_dir_exit_1_and_note_but_nothing_recorded(tmp_path):
-    cp, rec = run(tmp_path, "raise RuntimeError('x')\n", meta=False)
-    assert cp.returncode == 1 and rec is None and "NOT recorded" in cp.stderr
+# ---- readiness check: the candidate runs only after the output and meta folders proved writable ----
+# (Before this check, a missing or unwritable meta dir let the candidate run and lost its exception record.)
+
+RAN = "import pathlib\npathlib.Path(__file__).with_name('ran.flag').write_text('1')\nraise RuntimeError('x')\n"
 
 
-def test_unwritable_meta_dir_does_not_crash_launcher(tmp_path):
+def test_without_meta_dir_the_candidate_is_not_run(tmp_path):
+    cp, rec = run(tmp_path, RAN, meta=False)
+    assert cp.returncode == 3 and rec is None and "readiness check failed" in cp.stderr
+    assert not (tmp_path / "ran.flag").exists()
+
+
+def test_unwritable_meta_dir_means_the_candidate_is_not_run(tmp_path):
     cand = tmp_path / "cand.py"
-    cand.write_text("raise RuntimeError('x')\n")
+    cand.write_text(RAN)
     env = {"PATH": "", "VERISHIFT_META_DIR": str(tmp_path / "does-not-exist")}
     cp = subprocess.run([sys.executable, "-B", str(LAUNCHER), str(cand)], env=env, capture_output=True, text=True)
-    assert cp.returncode == 1 and "cannot record" in cp.stderr
+    assert cp.returncode == 3 and "readiness check failed" in cp.stderr and "Traceback" not in cp.stderr
+    assert not (tmp_path / "ran.flag").exists()
+
+
+def test_unwritable_output_dir_means_no_marker_and_the_candidate_is_not_run(tmp_path):
+    cp, rec = run(tmp_path, RAN, out=tmp_path / "no-such-out")
+    assert cp.returncode == 3 and rec is None and "not writable" in cp.stderr
+    assert not (tmp_path / "meta" / "ready").exists()        # the host will report infra_error
+    assert not (tmp_path / "ran.flag").exists()
+
+
+def test_writable_folders_give_a_marker_and_leave_no_probe_file(tmp_path):
+    out = tmp_path / "out"
+    out.mkdir()
+    cp, rec = run(tmp_path, "print('hello')\n", out=out)
+    assert (cp.returncode, cp.stdout, rec) == (0, "hello\n", None)
+    assert (tmp_path / "meta" / "ready").is_file()
+    assert list(out.iterdir()) == []                          # the probe is never counted as program output
+
+
+def test_marker_is_written_before_the_candidate_runs(tmp_path):
+    body = "import os\nprint(os.path.isfile(os.path.join(os.environ['VERISHIFT_META_DIR'], 'ready')))\n"
+    cp, _ = run(tmp_path, body)
+    assert cp.stdout == "True\n"
 
 
 def test_wrong_usage_exit_2(tmp_path):

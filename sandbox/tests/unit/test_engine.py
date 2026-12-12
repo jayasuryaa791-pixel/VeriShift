@@ -13,16 +13,22 @@ from app.schemas.runner import RunnerResult
 
 
 class FakeContainers:
-    """Returns scripted outcomes in order; can write files into the out dir to simulate programs."""
+    """Returns scripted outcomes in order; can write files into the out dir to simulate programs.
 
-    def __init__(self, *outcomes, on_run=None):
+    For Python runs it also simulates verishift_run.py's readiness marker (meta/ready), as the real launcher writes
+    it before the candidate starts. ready=False simulates a launcher whose output or meta folder was not writable."""
+
+    def __init__(self, *outcomes, on_run=None, ready=True):
         self.outcomes = list(outcomes)
         self.on_run = on_run
+        self.ready = ready
         self.calls = []
 
     def run(self, argv, name, timeout_s, cap_bytes, watch=None):
         self.calls.append((list(argv), name, timeout_s, cap_bytes))
         self.watch = watch
+        if self.ready and any("target=/work/meta" in a for a in argv):
+            (meta_dir_from(argv) / rc.READY_FILE).write_text("ready")
         if self.on_run:
             self.on_run(argv)
         return self.outcomes.pop(0)
@@ -304,6 +310,68 @@ def test_stale_record_from_previous_attempt_is_not_reused(tmp_path, files):
     assert (r.status, r.exit_code) == ("ok", 1)
 
 
+# ---- readiness marker: an unwritable output/meta folder must fail closed (MOCKED container; REAL filesystem) ----
+
+@pytest.mark.parametrize("outcome,record", [
+    (ok(code=1, stderr=b"Traceback ... OSError: [Errno 5] Input/output error"), None),  # crash whose record was lost
+    (ok(code=0, stdout=b"looks fine\n"), None),                                        # even a clean exit
+    (ok(code=3, stderr=b"[verishift_run] readiness check failed"), None),              # launcher refused to start
+    (ok(code=1), {"type": "ValueError"}),                                               # record present, no marker
+    (rc.ContainerOutcome(timed_out=True), None),                                        # never got as far as the marker
+])
+def test_python_run_without_readiness_marker_is_infra_error(tmp_path, files, outcome, record):
+    inp, _, code = files
+    on_run = write_record(record) if record else None
+    r = engine(tmp_path, FakeContainers(outcome, on_run=on_run, ready=False)).run_python_case(code, 1, inp, "r1", "c")
+    assert r.status == "infra_error"
+    assert r.stderr.startswith(rc.NOT_READY_NOTE.decode())   # the reason comes first, so truncation keeps it
+    assert r.output_files == []                              # nothing from an untrusted run is collected
+
+
+def test_python_run_with_readiness_marker_keeps_normal_statuses(tmp_path, files):
+    inp, _, code = files
+    assert engine(tmp_path, FakeContainers(ok(code=0))).run_python_case(code, 1, inp, "r1", "c").status == "ok"
+    fake = FakeContainers(ok(code=1), on_run=write_record({"type": "ValueError"}))
+    assert engine(tmp_path, fake).run_python_case(code, 1, inp, "r1", "c").status == "runtime_error"
+
+
+def test_docker_level_infra_error_is_unchanged_by_the_marker_check(tmp_path, files):
+    inp, _, code = files
+    r = engine(tmp_path, FakeContainers(rc.ContainerOutcome(infra_error="no docker"), ready=False)).run_python_case(
+        code, 1, inp, "r1", "c")
+    assert r.status == "infra_error" and not r.stderr.startswith(rc.NOT_READY_NOTE.decode())
+
+
+def test_stale_readiness_marker_from_a_previous_attempt_is_not_reused(tmp_path, files):
+    inp, _, code = files
+    stale = tmp_path / "work" / "cases" / "c" / "python" / "v1" / "meta"
+    stale.mkdir(parents=True)
+    (stale / rc.READY_FILE).write_text("ready")
+    r = engine(tmp_path, FakeContainers(ok(code=0), ready=False)).run_python_case(code, 1, inp, "r1", "c")
+    assert r.status == "infra_error"
+
+
+def test_symlinked_readiness_marker_is_not_trusted(tmp_path):
+    meta = tmp_path / "meta"
+    meta.mkdir()
+    target = tmp_path / "elsewhere"
+    target.write_text("ready")
+    try:
+        (meta / rc.READY_FILE).symlink_to(target)
+    except OSError:
+        pytest.skip("this host cannot create symlinks")
+    assert rc.launcher_ready(meta) is False
+
+
+def test_cobol_runs_do_not_require_a_readiness_marker(tmp_path, files):
+    inp, src, _ = files
+    fake = FakeContainers(ok(), on_run=lambda argv: (out_dir_from_bin(argv) / "prog").write_bytes(b"\x7fELF"))
+    comp = engine(tmp_path, fake).compile_cobol(src)
+    assert comp.status == "ok"
+    r = engine(tmp_path, FakeContainers(ok(stdout=b"X\n"), ready=False)).run_cobol_case(comp, inp, "r1", "c")
+    assert (r.status, r.stdout) == ("ok", "X\n")
+
+
 def test_cobol_exit_153_sigxfsz_is_output_limit():
     assert rc.map_status("cobol", ok(code=153)) == ("output_limit", None)
 
@@ -469,3 +537,54 @@ def test_failed_compile_result_is_valid_schema_1_1(tmp_path, files):
     comp = rc.CompileOutcome("compile_error", ["-x"], str(log), str(tmp_path), "id", "syntax error")
     r = engine(tmp_path, FakeContainers()).run_cobol_case(comp, inp, "r1", "c")
     assert r.schema_version == "1.1" and r.stdout_bytes() == b""
+
+
+# ---- milestone: stdin mode (MOCKED container) --------------------------------------------
+
+class StdinFakeContainers(FakeContainers):
+    """Like FakeContainers, but its run() accepts stdin_data and records it."""
+
+    def run(self, argv, name, timeout_s, cap_bytes, watch=None, stdin_data=None):
+        self.stdin = getattr(self, "stdin", []) + [stdin_data]
+        return super().run(argv, name, timeout_s, cap_bytes, watch=watch)
+
+
+def test_stdin_mode_sends_the_input_bytes_and_hashes_exactly_them(tmp_path, files):
+    inp, _, code = files
+    data = b"040.00\r\n025.50\n\xff"            # CR, LF and a non-UTF-8 byte must pass unchanged
+    inp.write_bytes(data)
+    comp = rc.CompileOutcome("ok", ["-x"], str(tmp_path / "c.log"), str(tmp_path), "id")
+    fake = StdinFakeContainers(ok(stdout=b"A\n"), ok(stdout=b"A\n"))
+    eng = engine(tmp_path, fake)
+    c = eng.run_cobol_case(comp, inp, "r1", "c1", stdin=True)
+    p = eng.run_python_case(code, 1, inp, "r1", "c1", stdin=True)
+    assert fake.stdin == [data, data]
+    assert c.input_sha256 == p.input_sha256 == hashlib.sha256(data).hexdigest()
+    for argv, *_ in fake.calls:
+        assert "-i" in argv
+
+
+def test_file_mode_is_unchanged_and_sends_no_stdin(tmp_path, files):
+    # The plain FakeContainers.run has NO stdin_data parameter: file mode must not pass one, so container
+    # runners written before stdin support keep working.
+    inp, _, code = files
+    fake = FakeContainers(ok())
+    r = engine(tmp_path, fake).run_python_case(code, 1, inp, "r1", "c1")
+    assert r.status == "ok" and "-i" not in fake.calls[0][0]
+    assert r.input_sha256 == hashlib.sha256(inp.read_bytes()).hexdigest()
+
+
+def test_stdin_mode_with_failed_compile_starts_no_container(tmp_path, files):
+    inp, _, _ = files
+    comp = rc.CompileOutcome("infra_error", ["-x"], str(tmp_path / "c.log"), str(tmp_path), "unavailable",
+                             "failed to connect to the docker API")
+    fake = StdinFakeContainers()
+    r = engine(tmp_path, fake).run_cobol_case(comp, inp, "r1", "c1", stdin=True)
+    assert r.status == "infra_error" and fake.calls == []
+
+
+def test_missing_image_in_stdin_mode_is_infra_error(tmp_path, files):
+    inp, _, code = files
+    fake = StdinFakeContainers(ok(code=125, stderr=b"docker: Error response from daemon: No such image: verishift-python:dev\n"))
+    r = engine(tmp_path, fake).run_python_case(code, 1, inp, "r1", "c1", stdin=True)
+    assert (r.status, r.exit_code) == ("infra_error", 125)

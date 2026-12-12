@@ -1,15 +1,21 @@
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 
 from fastapi.testclient import TestClient
 
 from app.db import init_db
 from app.main import app
-from app.services import ingest
+from app.schemas.test_cases import GeneratedTestCase
+from app.services import ingest, orchestrator, runner_adapter
+
+from fakes import FakeEngine, FakeTranslator
+
+CANDIDATE = (Path(__file__).resolve().parent / "data" / "shipping_calculator_candidate.py").read_text(encoding="utf-8")
 
 
-def test_project_file_run_code_and_review_flow(tmp_path, monkeypatch):
+def test_project_file_run_code_and_review_flow(tmp_path, monkeypatch, no_host_processes):
     artifacts_root = tmp_path / "artifacts"
     orig_persist = ingest.persist_upload
 
@@ -24,6 +30,14 @@ def test_project_file_run_code_and_review_flow(tmp_path, monkeypatch):
 
     monkeypatch.setattr(ingest, "persist_upload", _persist_to_tmp)
     monkeypatch.setattr("app.api.routes.persist_upload", _persist_to_tmp)
+    # The run must reach awaiting_review: code can only be edited, and a translation rejected, in that state (H2).
+    # Fixed test cases (the two-line COBOL below is not a verifiable program), a fake translator and a fake runner
+    # engine: no Gemini call, no Docker, nothing executed on the host.
+    cases = [GeneratedTestCase(case_id=f"TC-{i:03d}", stdin=s, stdin_sha256=hashlib.sha256(s.encode()).hexdigest(),
+                               generation_reason="boundary") for i, s in enumerate(["0999\n", "1000\n"], start=1)]
+    monkeypatch.setattr(orchestrator, "generate_tests", lambda src: cases)
+    monkeypatch.setattr(orchestrator, "translate_source", FakeTranslator(CANDIDATE))
+    monkeypatch.setattr(runner_adapter, "engine_factory", lambda workdir: FakeEngine())
 
     init_db()
     client = TestClient(app)
@@ -62,6 +76,7 @@ def test_project_file_run_code_and_review_flow(tmp_path, monkeypatch):
     status_res = client.get(f"/api/runs/{run_id}")
     assert status_res.status_code == 200
     assert status_res.json()["run_id"] == run_id
+    assert status_res.json()["status"] == "awaiting_review"
 
     # 5. Stale base_version returns 409; matching base_version increments to v2
     stale_code = client.put(

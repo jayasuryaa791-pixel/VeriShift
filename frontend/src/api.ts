@@ -1,27 +1,26 @@
 import type {
+  CodeUpdateResponse,
   CodeVersionResponse,
   FileUploadResponse,
   ProjectResponse,
+  ResultsResponse,
   ReviewResponse,
   RuleItem,
+  RunQueuedResponse,
   RunStatusResponse,
-  ScanFindingItem,
-  TestComparisonItem,
+  VerifyResponse,
 } from "./types";
 
-const API_BASE = "http://localhost:8000/api";
+// Same-origin "/api" by default: the Vite dev server proxies it to the backend (vite.config.ts), and a hosted
+// deployment serves the frontend and the API from one origin. Set VITE_API_BASE to point elsewhere.
+const API_BASE = (import.meta.env.VITE_API_BASE || "/api").replace(/\/+$/, "");
 
 export class ApiError extends Error {
   status: number;
   code: string;
   details: Record<string, unknown>;
 
-  constructor(
-    status: number,
-    code: string,
-    message: string,
-    details: Record<string, unknown> = {}
-  ) {
+  constructor(status: number, code: string, message: string, details: Record<string, unknown> = {}) {
     super(message);
     this.status = status;
     this.code = code;
@@ -29,6 +28,7 @@ export class ApiError extends Error {
   }
 }
 
+/** The backend's error envelope: {"error": {"code", "message", "details"}}. */
 async function parseError(res: Response): Promise<never> {
   let code = `http_${res.status}`;
   let message = res.statusText || "Request failed";
@@ -48,22 +48,31 @@ async function parseError(res: Response): Promise<never> {
       }
     }
   } catch {
-    // Ignore non-JSON error responses
+    // non-JSON error body: keep the HTTP status text
   }
   throw new ApiError(res.status, code, message, details);
 }
 
-export async function createProject(name: string): Promise<ProjectResponse> {
-  const res = await fetch(`${API_BASE}/projects`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ name }),
-  });
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE}${path}`, init);
+  } catch {
+    throw new ApiError(0, "network_error", "The VeriShift API could not be reached. Is the backend running?");
+  }
   if (!res.ok) await parseError(res);
-  return res.json();
+  return res.json() as Promise<T>;
 }
 
-export async function uploadFile(
+function json(method: string, body: unknown): RequestInit {
+  return { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
+}
+
+export function createProject(name: string): Promise<ProjectResponse> {
+  return request("/projects", json("POST", { name }));
+}
+
+export function uploadFile(
   projectId: string,
   role: FileUploadResponse["role"],
   file: File
@@ -71,129 +80,49 @@ export async function uploadFile(
   const body = new FormData();
   body.append("role", role);
   body.append("file", file);
-  const res = await fetch(`${API_BASE}/projects/${projectId}/files`, {
-    method: "POST",
-    body,
-  });
-  if (!res.ok) await parseError(res);
-  return res.json();
+  return request(`/projects/${encodeURIComponent(projectId)}/files`, { method: "POST", body });
 }
 
-export async function startRun(
-  projectId: string,
-  mode: "verishift" | "baseline" = "verishift"
-): Promise<RunStatusResponse> {
-  const res = await fetch(`${API_BASE}/runs`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ project_id: projectId, config: { mode } }),
-  });
-  if (!res.ok) await parseError(res);
-  return res.json();
+export function startRun(projectId: string): Promise<RunQueuedResponse> {
+  return request("/runs", json("POST", { project_id: projectId, config: { mode: "verishift" } }));
 }
 
-export async function getRun(runId: string): Promise<RunStatusResponse> {
-  const res = await fetch(`${API_BASE}/runs/${runId}`);
-  if (!res.ok) await parseError(res);
-  return res.json();
+export function getRun(runId: string): Promise<RunStatusResponse> {
+  return request(`/runs/${encodeURIComponent(runId)}`);
 }
 
-export function subscribeRunEvents(
+export function getRules(runId: string): Promise<RuleItem[]> {
+  return request<RuleItem[]>(`/runs/${encodeURIComponent(runId)}/rules`).then((d) => (Array.isArray(d) ? d : []));
+}
+
+/** The latest code version (no `version`) or a specific one. */
+export function getCode(runId: string, version?: number): Promise<CodeVersionResponse> {
+  const q = version === undefined ? "" : `?version=${version}`;
+  return request(`/runs/${encodeURIComponent(runId)}/code${q}`);
+}
+
+/** Saves a new version on top of `baseVersion`; the backend queues its re-verification. */
+export function updateCode(runId: string, baseVersion: number, source: string): Promise<CodeUpdateResponse> {
+  return request(`/runs/${encodeURIComponent(runId)}/code`, json("PUT", { base_version: baseVersion, source }));
+}
+
+/** Retry: queues a new verification attempt of `codeVersion` (only when the backend reports retry_allowed). */
+export function verifyCodeVersion(runId: string, codeVersion: number): Promise<VerifyResponse> {
+  return request(`/runs/${encodeURIComponent(runId)}/verify`, json("POST", { code_version: codeVersion }));
+}
+
+/** Per-case results of the reported code version's CURRENT attempt (verdict null = not compared). */
+export function getResults(runId: string): Promise<ResultsResponse> {
+  return request(`/runs/${encodeURIComponent(runId)}/results`);
+}
+
+export function submitReview(
   runId: string,
-  onEvent: (stage: string, payload: Record<string, unknown>) => void
-): () => void {
-  const es = new EventSource(`${API_BASE}/runs/${runId}/events`);
-  const handle = (evt: MessageEvent) => {
-    try {
-      const parsed = JSON.parse(String(evt.data || "{}"));
-      const stage =
-        typeof parsed.stage === "string"
-          ? parsed.stage
-          : evt.type || "update";
-      onEvent(stage, parsed);
-    } catch {
-      onEvent(evt.type || "update", { raw: evt.data });
-    }
-  };
-  es.addEventListener("stage", handle as EventListener);
-  es.onmessage = handle;
-  es.onerror = () => {
-    es.close();
-  };
-  return () => es.close();
-}
-
-export async function getRules(
-  runId: string
-): Promise<{ findings: ScanFindingItem[]; rules: RuleItem[] }> {
-  const res = await fetch(`${API_BASE}/runs/${runId}/rules`);
-  if (!res.ok) await parseError(res);
-  const data = await res.json();
-  if (Array.isArray(data)) {
-    return { findings: [], rules: data as RuleItem[] };
-  }
-  return {
-    findings: Array.isArray(data?.findings)
-      ? (data.findings as ScanFindingItem[])
-      : [],
-    rules: Array.isArray(data?.rules) ? (data.rules as RuleItem[]) : [],
-  };
-}
-
-export async function getCode(runId: string): Promise<CodeVersionResponse> {
-  const res = await fetch(`${API_BASE}/runs/${runId}/code`);
-  if (!res.ok) await parseError(res);
-  return res.json();
-}
-
-export async function updateCode(
-  runId: string,
-  baseVersion: number,
-  source: string
-): Promise<{ version: number; verification_run_status: string }> {
-  const res = await fetch(`${API_BASE}/runs/${runId}/code`, {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ base_version: baseVersion, source }),
-  });
-  if (!res.ok) await parseError(res);
-  return res.json();
-}
-
-export async function getResults(runId: string): Promise<TestComparisonItem[]> {
-  const res = await fetch(`${API_BASE}/runs/${runId}/results`);
-  if (!res.ok) await parseError(res);
-  const data = await res.json();
-  if (Array.isArray(data)) {
-    return data as TestComparisonItem[];
-  }
-  if (data && Array.isArray(data.cases)) {
-    return data.cases as TestComparisonItem[];
-  }
-  return [];
-}
-
-export async function submitReview(
-  runId: string,
-  payload: {
-    decision: "accept" | "reject";
-    code_version: number;
-    comment: string;
-    acknowledged_flags: string[];
-  }
+  payload: { decision: "accept" | "reject"; code_version: number; comment: string }
 ): Promise<ReviewResponse> {
-  const res = await fetch(`${API_BASE}/runs/${runId}/review`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  });
-  if (!res.ok) await parseError(res);
-  return res.json();
+  return request(`/runs/${encodeURIComponent(runId)}/review`, json("POST", { ...payload, acknowledged_flags: [] }));
 }
 
-export function getReportUrl(
-  runId: string,
-  format: "md" | "html" | "json"
-): string {
-  return `${API_BASE}/runs/${runId}/report?format=${format}`;
+export function getReportUrl(runId: string, format: "md" | "html" | "json"): string {
+  return `${API_BASE}/runs/${encodeURIComponent(runId)}/report?format=${format}`;
 }

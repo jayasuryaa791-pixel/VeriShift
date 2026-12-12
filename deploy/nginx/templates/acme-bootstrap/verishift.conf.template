@@ -1,0 +1,16 @@
+# VeriShift web proxy, first-certificate mode (VERISHIFT_TLS_MODE=acme-bootstrap).
+# Serves ONLY the ACME webroot and the local health check on port 80, so certbot can obtain the first certificate
+# before any certificate exists. No HTTPS server, no UI, no /api. Switch back to VERISHIFT_TLS_MODE=tls (the
+# default) once /etc/letsencrypt/live/${VERISHIFT_DOMAIN}/ exists.
+
+include /etc/nginx/verishift/http.conf;
+
+server {
+    listen 80 default_server;
+    server_name _;
+    include /etc/nginx/verishift/port80.conf;
+    location / {
+        default_type text/plain;
+        return 503 "VeriShift is being set up.\n";
+    }
+}

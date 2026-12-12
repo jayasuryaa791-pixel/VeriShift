@@ -23,15 +23,15 @@ Member 1 delivers: a host-side runner (`RunnerEngine`), the comparator (`compare
 cfg = RunnerConfig()                       # limits and image names; see below
 eng = RunnerEngine(cfg, workdir=Path("runs/<run_id>"))
 comp = eng.compile_cobol(Path("prog.cbl"))                                   # once per run
-cobol = eng.run_cobol_case(comp, Path("input.dat"), run_id, case_id)         # -> RunnerResult
-py    = eng.run_python_case(Path("candidate.py"), code_version, Path("input.dat"), run_id, case_id)
+cobol = eng.run_cobol_case(comp, Path("input.dat"), run_id, case_id, stdin=True)   # -> RunnerResult
+py    = eng.run_python_case(Path("candidate.py"), code_version, Path("input.dat"), run_id, case_id, stdin=True)
 ```
 
 | Method | Inputs | Output |
 |---|---|---|
 | `compile_cobol(source)` | path to a `.cbl` file | `CompileOutcome(status, flags, log_path, bin_dir, image_id, log_text)`; `status` is `ok`, `compile_error` or `infra_error` |
-| `run_cobol_case(comp, input_file, run_id, case_id)` | the `CompileOutcome`, an input file, ids | `RunnerResult` (`impl="cobol"`, `code_version=None`) |
-| `run_python_case(code_file, code_version, input_file, run_id, case_id)` | candidate file, integer version, input file, ids | `RunnerResult` (`impl="python"`) |
+| `run_cobol_case(comp, input_file, run_id, case_id, *, stdin=False)` | the `CompileOutcome`, an input file, ids; `stdin=True` also writes the input bytes to standard input | `RunnerResult` (`impl="cobol"`, `code_version=None`) |
+| `run_python_case(code_file, code_version, input_file, run_id, case_id, *, stdin=False)` | candidate file, integer version, input file, ids; `stdin=True` as above | `RunnerResult` (`impl="python"`) |
 | `sweep_orphans()` | none | list of container ids still present after removal; only call when no run is in progress |
 | `cleanup_failures` (attribute) | | names of containers whose removal could not be confirmed; needs `docker rm -f` |
 
@@ -39,7 +39,9 @@ Behaviour to rely on:
 
 - **Failures come back as data, not exceptions.** Compile errors, timeouts, output limits and Docker problems are reported in `RunnerResult.status` (`ok`, `compile_error`, `runtime_error`, `timeout`, `output_limit`, `infra_error`). If the COBOL compile failed, `run_cobol_case` returns a result with that status and does not start a container.
 - **Exceptions are only for caller mistakes.** `ValueError` if `run_id` or `case_id` is unsafe (letters, digits, `.`, `_`, `-`, first character alphanumeric, at most 64 characters; `.` and `..` rejected), and the usual `OSError` if a given path does not exist.
-- **Identical input bytes** go to both implementations; `input_sha256` is recorded on every result.
+- **Identical input bytes** go to both implementations; `input_sha256` is recorded on every result. With `stdin=True` the file is read once and the hash is of exactly the bytes written to stdin.
+- **Standard input.** By default a program's stdin is empty. With `stdin=True` (CLI `--stdin`) the input bytes are written to stdin through `docker run -i` (no TTY, so bytes are unchanged) and the file stays mounted at `/work/in/input.dat`. Programs that use `ACCEPT` or `sys.stdin` (the samples, the test generator and the translator prompt) need `stdin=True`. Unit-tested with a fake Docker CLI; the Docker test (`sandbox/tests/integration/test_docker_stdin.py`) is written but not yet run.
+- **No registry pulls.** Every `docker run` has `--pull never`. A missing local image fails with `status "infra_error"`; it is never fetched from a registry under the same name. Build the images first (`make images`).
 - **Input mapping.** COBOL `ASSIGN TO "INFILE"` is mapped with the env var in `RunnerConfig.assign_env` (default `DD_INFILE`). Verified natively on GnuCOBOL 3.1.2; inside Docker the mapping is experiment A3, not independently verified here. Python reads input through `sandbox/harness/verishift_io.py`.
 - **Limits** are placeholders from `RunnerConfig` (timeout 10 s, 256 MB, 1 CPU, 64 pids, 1 MiB captured stdout and stderr). They are an open team decision.
 - **`image_digest`** in results is the local image id, or `"unavailable"` if it could not be read.
@@ -72,6 +74,31 @@ report = run_verification(engine, cobol_src, baseline_py, cases, workdir,
 - **Raises** `verify_sample._Fault` (a private class, no public name yet) for pipeline faults: a COBOL compile hitting an infrastructure error, or the comparator refusing the evidence. Verdict problems are never exceptions; they appear in the report.
 - **CLI exit codes:** 0 good, 1 verification failure (baseline not `MATCH` everywhere, unstable run, unexpected mutant outcome), 2 pipeline fault.
 - The built-in sample (`sandbox/tests/data/premium.cbl`) is illustrative, not the team's Phase 0 sample, and its cases are hand-written because the boundary-test generator does not exist yet.
+
+## Candidate snapshot integrity (H1 re-verification): threat model and limitation
+
+**Threat model.** H1 detects *accidental* modification of a candidate during a verification attempt (for example an editor or script overwriting a file, or a request touching the wrong version). It does not protect against deliberate tampering by a process on the host. The snapshot is not immutable or tamper-proof.
+
+**What is implemented** (`backend/app/services/orchestrator.py`):
+
+| When | Check | On failure (`failure_kind` / `failed_check`) |
+|---|---|---|
+| Snapshot, once per attempt | The stored code version's bytes must hash to its recorded SHA-256. | `candidate_integrity` / `source_hash_mismatch` (file missing: `source_missing`) |
+| | The bytes are written to a new attempt-scoped snapshot at `verify/<attempt_id>/candidate.py` (exclusive create) and re-hashed; the hash and path are recorded on the attempt (`code_sha256`, `candidate_path`). | `candidate_integrity` / `snapshot_exists` or `snapshot_changed` |
+| Before every Python execution | The snapshot is re-hashed against `code_sha256`. Python always runs the snapshot, never the original file. | `candidate_integrity` / `snapshot_changed` |
+| Finalization | Snapshot hash = `code_sha256` = the code version's SHA-256, and `candidate_path` is unchanged; checked in the transaction that writes the comparisons. | `evidence_integrity` / `candidate_hash_mismatch` |
+
+A failed check fails the attempt and no comparison is written for it; executions already committed are kept as diagnostics. `source_hash_mismatch` and `source_missing` cannot be retried (`stored_candidate_corrupted`); snapshot failures can.
+
+**Limitation.**
+- The snapshot is bind-mounted into the Python container with `readonly`. That prevents the container from writing it; it does not prevent the host from changing the underlying file.
+- Hashes are computed on the host at the checkpoints above; Docker and the Python interpreter read the file afterwards. A change inside that check-to-use (TOCTOU) window, or one reverted before the next checkpoint, is not detected.
+- H1 therefore shows that the snapshot had the recorded bytes at each checkpoint. It cannot guarantee that every byte Python read matched the recorded hash.
+- On POSIX hosts the snapshot is also made read-only (`0444`); on Windows it is not. Neither stops a process that can write to the folder.
+
+**Evidence level.** The successful re-verification path is tested against real Docker (`test_put_code_reverifies_the_edited_candidate_against_the_original_cobol_in_docker`). The mismatch paths (`source_hash_mismatch`, `snapshot_changed`, `candidate_hash_mismatch`) are implemented but not yet covered by automated tests.
+
+**Possible future enhancement (not part of H1).** Executed-bytes hashing: the Python harness would read the candidate once, hash those exact bytes, execute that same in-memory buffer, and report the hash in the runner result for the orchestrator to compare. This would close the check-to-use window for the executed code (changes would still be detected, not prevented). It requires a separately approved harness change and a `RunnerResult` schema change.
 
 ## Mismatches Member 3 should know about (not changed by Member 1)
 

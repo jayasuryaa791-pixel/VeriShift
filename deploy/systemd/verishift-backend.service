@@ -1,0 +1,95 @@
+# VeriShift backend (FastAPI) on the Linux VM: deployment layout B.
+#
+# Assumed layout (see deploy/README.md):
+#   /opt/verishift              git clone of the repository, owned by root, read-only for the service
+#   /opt/verishift/venv         Python virtualenv with backend/requirements.txt installed
+#   /etc/verishift/verishift.env  settings and secrets (root:verishift, mode 0640); template:
+#                                 deploy/verishift.env.example
+#   /var/lib/verishift/data       SQLite database, its lock file and journal (created below)
+#   /var/lib/verishift/artifacts  uploads, test inputs, code snapshots, runner evidence (created below)
+#
+# SECURITY: the service account is in the `docker` group so it can launch the isolated runner containers through
+# /run/docker.sock. Access to the Docker daemon is ROOT-EQUIVALENT on this host: anyone who can act as `verishift`
+# can start a privileged container. Keep the account without a login shell, password or sudo, run nothing else as
+# it, and never expose the Docker daemon over TCP (no `-H tcp://...`).
+#
+# Single process by design: runs execute as in-process background tasks and the app refuses a second process on the
+# same SQLite database. Keep --workers 1 and never add --reload.
+
+[Unit]
+Description=VeriShift backend API (single worker, localhost only)
+Documentation=file:///opt/verishift/deploy/README.md
+Wants=network-online.target docker.service
+After=network-online.target docker.service
+
+[Service]
+Type=exec
+User=verishift
+Group=verishift
+SupplementaryGroups=docker
+
+WorkingDirectory=/opt/verishift/backend
+EnvironmentFile=/etc/verishift/verishift.env
+Environment=PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+# The docker CLI looks for its config under $HOME; keep it inside the state directory (the home directories are
+# hidden by ProtectHome below).
+Environment=HOME=/var/lib/verishift DOCKER_CONFIG=/var/lib/verishift/.docker
+
+# Remove runner containers left over from an unclean stop (label verishift.managed=true; only this service creates
+# them on this VM). "-" = a failure here (e.g. Docker not up yet) does not block the API from starting.
+ExecStartPre=-/opt/verishift/venv/bin/python /opt/verishift/sandbox/runner/run_case.py cleanup
+ExecStart=/opt/verishift/venv/bin/python -m uvicorn app.main:app \
+    --host 127.0.0.1 --port 8000 --workers 1 \
+    --proxy-headers --forwarded-allow-ips=127.0.0.1 --no-server-header
+ExecStopPost=-/opt/verishift/venv/bin/python /opt/verishift/sandbox/runner/run_case.py cleanup
+
+Restart=on-failure
+RestartSec=5
+# Stop: SIGTERM to uvicorn first, then anything left in the cgroup. Runs still active at shutdown are marked failed
+# by the startup recovery on the next start.
+KillMode=mixed
+TimeoutStopSec=30
+
+# Creates /var/lib/verishift{,/data,/artifacts} owned by verishift:verishift. The Docker daemon (root) resolves the
+# bind-mount sources, so containers can use paths below these 0750 directories.
+StateDirectory=verishift verishift/data verishift/artifacts
+StateDirectoryMode=0750
+ReadWritePaths=/var/lib/verishift
+
+# 0022 is REQUIRED (do not tighten to 0027): input, candidate and reference files written by the backend are
+# bind-mounted read-only into containers that run as uid 10001, which reads them through the "other" permission.
+UMask=0022
+
+# ---- hardening (verified against what the backend and the docker CLI need) ----
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+# Whole filesystem read-only except ReadWritePaths/StateDirectory. Connecting to /run/docker.sock still works: a
+# read-only mount does not block connect() on a UNIX socket.
+ProtectSystem=strict
+ProtectHome=yes
+# Safe: no path under /tmp is ever passed to Docker (bind-mount sources all live under ARTIFACTS_DIR).
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+# AF_UNIX: Docker socket. AF_INET/AF_INET6: API listener and HTTPS to the Gemini API. AF_NETLINK: glibc
+# getaddrinfo (AI_ADDRCONFIG) uses it during DNS resolution.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+# MemoryDenyWriteExecute is deliberately NOT set: it is not needed for isolation here (untrusted code runs only in
+# the runner containers) and can break native extensions.
+
+[Install]
+WantedBy=multi-user.target

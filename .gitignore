@@ -1,19 +1,17 @@
-
-
-.env\n.venv/\n__pycache__/\n.pytest_cache/\nnode_modules/\ndist/\n*.db\nartifacts/\n
-frontend/node_modules/
-frontend/dist/
-package-lock.json
-frontend/package-lock.json
-
+# Secrets: the real environment file is never committed. Templates (.env.example, deploy/*.env.example) are.
 .env
+.env.*
+!.env.example
+
+# Python
 .venv/
 __pycache__/
 *.py[cod]
 .pytest_cache/
+
+# Node / frontend build output (frontend/package-lock.json IS committed for reproducible builds)
 node_modules/
 dist/
-artifacts/
 
 # Local SQLite databases (default DATABASE_URL is sqlite:///./verishift.db)
 *.db
@@ -23,15 +21,9 @@ artifacts/
 *.sqlite
 *.sqlite3
 
-
+# Generated run evidence: uploads, test inputs, code snapshots, runner output.
+# ARTIFACTS_DIR defaults to "runs", relative to the directory the backend is started from;
+# `make verify-sample` writes to runs/verify-sample at the repository root.
+/runs/
 backend/runs/
-
-.env
-.venv/
-__pycache__/
-.pytest_cache/
-node_modules/
-dist/
-*.db
 artifacts/
-

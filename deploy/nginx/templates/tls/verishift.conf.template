@@ -1,0 +1,84 @@
+# VeriShift web proxy, normal mode (VERISHIFT_TLS_MODE=tls, the default).
+# Rendered by the nginx image's envsubst step into /etc/nginx/conf.d/. Only ${VERISHIFT_*} variables are
+# substituted (NGINX_ENVSUBST_FILTER in docker-compose.yml); nginx's own $variables are left alone.
+#   VERISHIFT_DOMAIN            public host name; also selects /etc/letsencrypt/live/<domain>/
+#   VERISHIFT_BACKEND_UPSTREAM  backend address, 127.0.0.1:8000 (the systemd unit's listener)
+# Requires an issued certificate. For the very first issuance use VERISHIFT_TLS_MODE=acme-bootstrap.
+
+include /etc/nginx/verishift/http.conf;
+
+upstream verishift_backend {
+    server ${VERISHIFT_BACKEND_UPSTREAM};
+    keepalive 8;
+}
+
+# Port 80: ACME challenges and the local health check; everything else is redirected to HTTPS.
+server {
+    listen 80 default_server;
+    server_name _;
+    include /etc/nginx/verishift/port80.conf;
+    location / {
+        return 301 https://${VERISHIFT_DOMAIN}$request_uri;
+    }
+}
+
+# HTTPS for any other host name (scanners, direct IP access): refuse the TLS handshake, reveal no certificate.
+server {
+    listen 443 ssl default_server;
+    ssl_reject_handshake on;
+}
+
+server {
+    listen 443 ssl;
+    http2 on;
+    server_name ${VERISHIFT_DOMAIN};
+
+    ssl_certificate     /etc/letsencrypt/live/${VERISHIFT_DOMAIN}/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/${VERISHIFT_DOMAIN}/privkey.pem;
+    include /etc/nginx/verishift/tls.conf;
+    include /etc/nginx/verishift/security-headers.conf;
+
+    # Everything on this server, the UI and /api alike, needs a login. A missing or unreadable password file makes
+    # nginx answer 500 (fails closed). Create it with: htpasswd -B -c /etc/verishift/htpasswd <user>
+    auth_basic "VeriShift";
+    auth_basic_user_file /etc/nginx/auth/htpasswd;
+
+    # The backend's own limit is MAX_UPLOAD_BYTES (default 1 MiB); this leaves room for multipart overhead.
+    # Raise both together.
+    client_max_body_size 2m;
+
+    root /usr/share/nginx/html;
+
+    # Hashed Vite build output: cache for a year.
+    location /assets/ {
+        include /etc/nginx/verishift/security-headers.conf;
+        add_header Cache-Control "public, max-age=31536000, immutable" always;
+        try_files $uri =404;
+    }
+
+    location = /index.html {
+        include /etc/nginx/verishift/security-headers.conf;
+        add_header Cache-Control "no-cache" always;
+    }
+
+    location / {
+        try_files $uri /index.html;
+    }
+
+    # API. The limit_req keys are empty for every request except the limited method + path pairs (http.conf).
+    # nodelay: requests within the burst are served at once, requests beyond it get 429 instead of queueing.
+    location /api/ {
+        limit_req zone=verishift_runs burst=2 nodelay;
+        limit_req zone=verishift_edit burst=4 nodelay;
+        include /etc/nginx/verishift/proxy.conf;
+    }
+
+    # Server-sent events (GET /api/runs/{id}/events): no buffering, long read timeout.
+    location ~ ^/api/runs/[^/]+/events$ {
+        include /etc/nginx/verishift/proxy.conf;
+        proxy_buffering off;
+        proxy_cache off;
+        proxy_read_timeout 1h;
+        gzip off;
+    }
+}

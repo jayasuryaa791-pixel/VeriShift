@@ -1,0 +1,22 @@
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. SALES-TAX.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01 WS-AMOUNT    PIC 9(5)    VALUE ZERO.
+       01 WS-RATE      PIC V999    VALUE .075.
+       01 WS-TAX       PIC 9(4)V99 VALUE ZERO.
+       01 WS-TAX-TRUNC PIC 9(4)V99 VALUE ZERO.
+       01 WS-BAND      PIC X(8)    VALUE SPACES.
+       PROCEDURE DIVISION.
+           ACCEPT WS-AMOUNT
+           IF WS-AMOUNT >= 10001
+               MOVE "HIGH" TO WS-BAND
+           ELSE
+               MOVE "STANDARD" TO WS-BAND
+           END-IF
+           COMPUTE WS-TAX ROUNDED = WS-AMOUNT * WS-RATE
+           COMPUTE WS-TAX-TRUNC = WS-AMOUNT * WS-RATE
+           DISPLAY WS-BAND
+           DISPLAY WS-TAX
+           DISPLAY WS-TAX-TRUNC
+           STOP RUN.

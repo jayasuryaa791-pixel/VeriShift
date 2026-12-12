@@ -8,7 +8,7 @@
   fake_docker.py ps -a -q --no-trunc --filter name=^/NAME$ | --filter label=...
   fake_docker.py image inspect ...
 
-modes: echo:TEXT | stderr:TEXT | exit:N | sleep:S | flood
+modes: echo:TEXT | stderr:TEXT | exit:N | sleep:S | flood | cat (copy stdin to stdout byte for byte)
 State dir: $FAKE_DOCKER_STATE (one file per container). Log: $FAKE_DOCKER_LOG (lines "kill N" / "rm N").
 Timing: $FAKE_DOCKER_STARTUP_DELAY (seconds) delays `run` before it registers, like a slow client start.
 Failure injection, comma separated in $FAKE_DOCKER_FAULTS:
@@ -54,6 +54,8 @@ def cmd_run(mode: str, name: str) -> int:
         sys.stdout.write(arg); sys.stdout.flush(); rc = 0
     elif kind == "stderr":
         sys.stderr.write(arg); sys.stderr.flush(); rc = 0
+    elif kind == "cat":
+        sys.stdout.buffer.write(sys.stdin.buffer.read()); sys.stdout.flush(); rc = 0
     elif kind == "exit":
         rc = int(arg)
     elif kind == "sleep":
