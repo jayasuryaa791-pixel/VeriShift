@@ -35,3 +35,5 @@ dist/
 *.db
 artifacts/
 
+# The frontend lockfile is committed for reproducible builds (the rules above still ignore any other lockfile).
+!frontend/package-lock.json
