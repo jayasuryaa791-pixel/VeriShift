@@ -10,6 +10,7 @@ from app.models.entities import (
     Run,
     StageAttempt,
     TestCaseRecord,
+    VerificationAttempt,
     utc_now,
 )
 
@@ -25,5 +26,6 @@ __all__ = [
     "Run",
     "StageAttempt",
     "TestCaseRecord",
+    "VerificationAttempt",
     "utc_now",
 ]

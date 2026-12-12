@@ -3,11 +3,12 @@ from pathlib import Path
 
 from app.services.scanner import scan_source
 
+# Resolved from this file, not the working directory, so the tests pass from the repo root, backend/ or CI.
+SAMPLE = Path(__file__).resolve().parents[2] / "samples" / "shipping_calculator.cob"
+
 
 def test_shipping_calculator_scan():
-    source = Path(
-        "../samples/shipping_calculator.cob"
-    ).read_text(encoding="utf-8")
+    source = SAMPLE.read_text(encoding="utf-8")
 
     result = scan_source(source)
 
@@ -20,9 +21,7 @@ def test_shipping_calculator_scan():
 
 
 def test_scanner_extracts_condition():
-    source = Path(
-        "../samples/shipping_calculator.cob"
-    ).read_text(encoding="utf-8")
+    source = SAMPLE.read_text(encoding="utf-8")
 
     result = scan_source(source)
 
@@ -35,9 +34,7 @@ def test_scanner_extracts_condition():
 
 
 def test_scanner_extracts_data_items():
-    source = Path(
-        "../samples/shipping_calculator.cob"
-    ).read_text(encoding="utf-8")
+    source = SAMPLE.read_text(encoding="utf-8")
 
     result = scan_source(source)
 
