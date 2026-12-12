@@ -1,16 +1,27 @@
 ﻿from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any, Literal
 from uuid import uuid4
-from pathlib import Path
+
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import PlainTextResponse, StreamingResponse
 from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.db import SessionLocal, get_db
-from app.models import CodeVersion, Project, ProjectFile, ReviewRecord, Run, utc_now
+from app.models import (
+    CodeVersion,
+    ComparisonRecord,
+    Project,
+    ProjectFile,
+    ReviewRecord,
+    Run,
+    StageAttempt,
+    TestCaseRecord,
+    utc_now,
+)
 from app.schemas.api import (
     CodeUpdateRequest,
     CodeUpdateResponse,
@@ -27,6 +38,7 @@ from app.schemas.common import JobAccepted
 from app.services.ingest import persist_upload, sanitize_filename, validate_upload
 from app.services.orchestrator import execute_run
 from app.services.report import build_run_report
+from app.services.scanner import scan_source
 
 router = APIRouter(prefix="/api")
 
@@ -46,6 +58,72 @@ def _run_in_background(run_id: str) -> None:
         execute_run(run_id, db=db)
     finally:
         db.close()
+
+
+def _get_verdict_counts(db: Session, run_id: str, version: int | None = None) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    cases = db.query(TestCaseRecord).filter(TestCaseRecord.run_id == run_id).all()
+    cv_id: str | None = None
+    if version is not None:
+        cv = (
+            db.query(CodeVersion)
+            .filter(CodeVersion.run_id == run_id, CodeVersion.version == version)
+            .first()
+        )
+        if not cv:
+            return counts
+        cv_id = cv.id
+
+    for tc in cases:
+        q = db.query(ComparisonRecord).filter(ComparisonRecord.test_case_id == tc.id)
+        if cv_id is not None:
+            q = q.filter(ComparisonRecord.code_version_id == cv_id)
+        for cmp in q.all():
+            counts[cmp.verdict] = counts.get(cmp.verdict, 0) + 1
+    return counts
+
+
+def _artifact_path(project_id: str, run_id: str, filename: str) -> Path:
+    base_dir = Path(settings.runs_dir) if hasattr(settings, "runs_dir") else Path("runs")
+    return base_dir / "projects" / project_id / run_id / filename
+
+
+def _extract_rules_from_scan(scan_data: dict[str, Any]) -> list[RuleItem]:
+    items: list[RuleItem] = []
+    seen_ids: set[str] = set()
+
+    for group_key, default_cat in (
+        ("unsupported_constructs", "unsupported"),
+        ("uncertain_constructs", "uncertain"),
+        ("findings", "finding"),
+    ):
+        raw_list = scan_data.get(group_key) or []
+        if not isinstance(raw_list, list):
+            continue
+        for idx, entry in enumerate(raw_list, start=1):
+            if not isinstance(entry, dict):
+                continue
+            rule_id = str(entry.get("rule_id") or entry.get("id") or f"{group_key[:4].upper()}-{idx:03d}")
+            if rule_id in seen_ids:
+                rule_id = f"{rule_id}_{idx}"
+            seen_ids.add(rule_id)
+
+            line_val = entry.get("line") or entry.get("line_number")
+            lines = [int(line_val)] if isinstance(line_val, int) else []
+            title = str(entry.get("title") or entry.get("construct") or entry.get("code") or rule_id)
+            summary = str(entry.get("message") or entry.get("detail") or entry.get("description") or title)
+            category = str(entry.get("category") or entry.get("severity") or default_cat)
+
+            items.append(
+                RuleItem(
+                    id=rule_id,
+                    title=title,
+                    category=category,
+                    summary=summary,
+                    lines=lines,
+                )
+            )
+    return items
 
 
 @router.post("/jobs", response_model=JobAccepted)
@@ -147,8 +225,8 @@ def create_run(
     db.add(run)
 
     v1_id = f"cv_{uuid4().hex[:10]}"
-    default_source = "# Candidate Python translation (fixture placeholder)\ndef run_batch(input_path: str, output_path: str) -> None:\n    pass\n"
-    v1_path, v1_sha, _ = persist_upload(payload.project_id, run_id, "v1.py", default_source.encode("utf-8"))
+    initial_source = "# Translating COBOL source...\n"
+    v1_path, v1_sha, _ = persist_upload(payload.project_id, run_id, "v1.py", initial_source.encode("utf-8"))
     db.add(
         CodeVersion(
             id=v1_id,
@@ -162,7 +240,7 @@ def create_run(
         )
     )
     db.commit()
-    _CODE_VERSIONS[(run_id, 1)] = {"version": 1, "source": default_source, "mappings": []}
+    _CODE_VERSIONS[(run_id, 1)] = {"version": 1, "source": initial_source, "mappings": []}
 
     background_tasks.add_task(_run_in_background, run_id)
     return RunQueuedResponse(run_id=run_id, status="queued")
@@ -175,6 +253,22 @@ def get_run(run_id: str, db: Session = Depends(get_db)) -> RunStatusResponse:
         raise _api_error(404, "run_not_found", f"Run '{run_id}' not found")
 
     latest_ver = max((v.version for v in run.code_versions), default=1)
+    counts = _get_verdict_counts(db, run_id)
+
+    failed_attempts = (
+        db.query(StageAttempt)
+        .filter(StageAttempt.run_id == run_id, StageAttempt.status == "failed")
+        .all()
+    )
+    errors = [
+        {
+            "code": att.error_class or "stage_failed",
+            "message": f"Stage '{att.stage}' failed ({att.error_class or 'Error'})",
+            "details": {"stage": att.stage, "error_class": att.error_class},
+        }
+        for att in failed_attempts
+    ]
+
     return RunStatusResponse(
         run_id=run.id,
         project_id=run.project_id,
@@ -182,9 +276,9 @@ def get_run(run_id: str, db: Session = Depends(get_db)) -> RunStatusResponse:
         status=run.status,
         stage=run.stage,
         started_at=run.started_at,
-        verdict_counts={"MATCH": 0} if settings.use_fixture_mocks else {},
+        verdict_counts=counts,
         code_version=latest_ver,
-        errors=[],
+        errors=errors,
     )
 
 
@@ -206,6 +300,33 @@ def get_run_rules(run_id: str, db: Session = Depends(get_db)) -> list[RuleItem]:
     run = db.get(Run, run_id)
     if not run:
         raise _api_error(404, "run_not_found", f"Run '{run_id}' not found")
+
+    scan_path = _artifact_path(run.project_id, run.id, "scan_report.json")
+    if scan_path.exists():
+        try:
+            scan_data = json.loads(scan_path.read_text(encoding="utf-8"))
+            if isinstance(scan_data, dict):
+                return _extract_rules_from_scan(scan_data)
+        except (OSError, json.JSONDecodeError):
+            pass
+
+    files = (
+        db.query(ProjectFile)
+        .filter(ProjectFile.project_id == run.project_id)
+        .order_by(ProjectFile.created_at.asc())
+        .all()
+    )
+    cobol_file = next((f for f in files if f.role == "cobol_source"), files[0] if files else None)
+    if cobol_file and cobol_file.path:
+        try:
+            source_text = Path(cobol_file.path).read_text(encoding="utf-8", errors="replace")
+            report = scan_source(source_text)
+            dumped = report.model_dump() if hasattr(report, "model_dump") else {}
+            if isinstance(dumped, dict):
+                return _extract_rules_from_scan(dumped)
+        except Exception:
+            pass
+
     return []
 
 
@@ -221,30 +342,34 @@ def get_run_code(
 
     versions = sorted([v.version for v in run.code_versions]) or [1]
     target_version = version if version is not None else versions[-1]
+    db_ver = (
+        db.query(CodeVersion)
+        .filter(CodeVersion.run_id == run_id, CodeVersion.version == target_version)
+        .first()
+    )
     entry = _CODE_VERSIONS.get((run_id, target_version))
-    if not entry:
-        db_ver = (
-            db.query(CodeVersion)
-            .filter(CodeVersion.run_id == run_id, CodeVersion.version == target_version)
-            .first()
-        )
-        if db_ver and db_ver.source_path:
-            try:
-                source_text = Path(db_ver.source_path).read_text(encoding="utf-8")
-            except OSError:
-                source_text = "# Candidate Python translation\n"
-            entry = {
-                "version": target_version,
-                "source": source_text,
-                "mappings": json.loads(db_ver.mappings_json or "[]"),
-            }
-            _CODE_VERSIONS[(run_id, target_version)] = entry
-        else:
-            raise _api_error(404, "code_version_not_found", f"Version {target_version} not found for run '{run_id}'")
+
+    if db_ver and db_ver.source_path:
+        try:
+            source_text = Path(db_ver.source_path).read_text(encoding="utf-8")
+        except OSError:
+            source_text = entry["source"] if entry else ""
+        mappings = json.loads(db_ver.mappings_json or "[]")
+        _CODE_VERSIONS[(run_id, target_version)] = {
+            "version": target_version,
+            "source": source_text,
+            "mappings": mappings,
+        }
+    elif entry:
+        source_text = entry["source"]
+        mappings = entry["mappings"]
+    else:
+        raise _api_error(404, "code_version_not_found", f"Version {target_version} not found for run '{run_id}'")
+
     return {
         "version": target_version,
-        "source": entry["source"],
-        "mappings": entry["mappings"],
+        "source": source_text,
+        "mappings": mappings,
         "mapping_report": {"coverage_pct": 0.0, "unmapped_cobol": [], "unmapped_python": []},
         "versions": versions,
     }
@@ -304,7 +429,63 @@ def get_run_results(
     run = db.get(Run, run_id)
     if not run:
         raise _api_error(404, "run_not_found", f"Run '{run_id}' not found")
-    return {"summary": {}, "cases": [], "filter": {"verdict": verdict, "version": version}}
+
+    cases_q = db.query(TestCaseRecord).filter(TestCaseRecord.run_id == run_id).all()
+    rows: list[dict[str, Any]] = []
+    counts: dict[str, int] = {}
+
+    cv_filter: CodeVersion | None = None
+    if version is not None:
+        cv_filter = (
+            db.query(CodeVersion)
+            .filter(CodeVersion.run_id == run_id, CodeVersion.version == version)
+            .first()
+        )
+
+    for tc in cases_q:
+        cmp_query = db.query(ComparisonRecord).filter(ComparisonRecord.test_case_id == tc.id)
+        if version is not None:
+            if not cv_filter:
+                continue
+            cmp_query = cmp_query.filter(ComparisonRecord.code_version_id == cv_filter.id)
+
+        stdin_text = ""
+        if tc.input_path:
+            try:
+                stdin_text = Path(tc.input_path).read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                stdin_text = ""
+
+        for cmp in cmp_query.all():
+            if verdict and cmp.verdict != verdict:
+                continue
+            counts[cmp.verdict] = counts.get(cmp.verdict, 0) + 1
+
+            diff_details: list[Any] = []
+            if cmp.diff_path:
+                try:
+                    diff_obj = json.loads(Path(cmp.diff_path).read_text(encoding="utf-8"))
+                    if isinstance(diff_obj, dict) and isinstance(diff_obj.get("differences"), list):
+                        diff_details = diff_obj["differences"]
+                except (OSError, json.JSONDecodeError):
+                    pass
+
+            rows.append(
+                {
+                    "case_id": tc.case_id,
+                    "reason": tc.reason,
+                    "stdin": stdin_text,
+                    "verdict": cmp.verdict,
+                    "diff_path": cmp.diff_path,
+                    "differences": diff_details,
+                }
+            )
+
+    return {
+        "summary": {"total_cases": len(cases_q), "verdict_counts": counts},
+        "cases": rows,
+        "filter": {"verdict": verdict, "version": version},
+    }
 
 
 @router.post("/runs/{run_id}/review", response_model=ReviewCreateResponse, status_code=201)
@@ -350,5 +531,6 @@ def get_run_report(
     if not run:
         raise _api_error(404, "run_not_found", f"Run '{run_id}' not found")
 
-    content, media_type = build_run_report(run, fmt=fmt)
+    counts = _get_verdict_counts(db, run_id)
+    content, media_type = build_run_report(run, fmt=fmt, verdict_counts=counts)
     return PlainTextResponse(content, media_type=media_type)

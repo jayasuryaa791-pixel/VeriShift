@@ -1,8 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ApiError,
   createProject,
-  DEMO_FIXTURES,
   getCode,
   getReportUrl,
   getResults,
@@ -24,67 +23,32 @@ import type {
 type TabKey = "source" | "findings" | "translation" | "tests" | "review";
 
 export default function App() {
-  const [fixtureMode, setFixtureMode] = useState<boolean>(true);
+  const [fixtureMode, setFixtureMode] = useState<boolean>(false);
   const [projectName, setProjectName] = useState<string>("Payroll Modernization");
-  const [projectId, setProjectId] = useState<string>("proj_demo_01");
+  const [projectId, setProjectId] = useState<string>("");
   const [cobolFile, setCobolFile] = useState<File | null>(null);
-  const [cobolSource, setCobolSource] = useState<string>(DEMO_FIXTURES.cobolSource);
+  const [cobolSource, setCobolSource] = useState<string>("");
 
-  const [run, setRun] = useState<RunStatusResponse>({
-    run_id: "run_demo_01",
-    project_id: "proj_demo_01",
-    mode: "verishift",
-    status: "awaiting_review",
-    stage: "comparing",
-    verdict_counts: { MATCH: 1, MISMATCH: 1 },
-    code_version: 1,
-    errors: [],
-  });
+  const [run, setRun] = useState<RunStatusResponse | null>(null);
 
-  const [activeTab, setActiveTab] = useState<TabKey>("tests");
-  const [findings, setFindings] = useState<ScanFindingItem[]>(DEMO_FIXTURES.findings);
-  const [rules, setRules] = useState<RuleItem[]>(DEMO_FIXTURES.rules);
-  const [pythonSource, setPythonSource] = useState<string>(DEMO_FIXTURES.pythonSource);
+  const [activeTab, setActiveTab] = useState<TabKey>("translation");
+  const [findings, setFindings] = useState<ScanFindingItem[]>([]);
+  const [rules, setRules] = useState<RuleItem[]>([]);
+  const [pythonSource, setPythonSource] = useState<string>("");
   const [codeVersion, setCodeVersion] = useState<number>(1);
-  const [tests, setTests] = useState<TestComparisonItem[]>(DEMO_FIXTURES.tests);
+  const [tests, setTests] = useState<TestComparisonItem[]>([]);
 
   const [decision, setDecision] = useState<"accept" | "reject">("accept");
   const [comment, setComment] = useState<string>("");
   const [ackUnknown, setAckUnknown] = useState<boolean>(false);
   const [banner, setBanner] = useState<string>(
-    "Ready in Fixture Demo Mode. Toggle Live API when backend is up."
+    "Ready in Live API Mode. Select a COBOL file and click Start Run."
   );
   const [errorBanner, setErrorBanner] = useState<string>("");
+  const [isRunning, setIsRunning] = useState<boolean>(false);
 
-  useEffect(() => {
-    if (fixtureMode || !run.run_id || run.run_id.startsWith("run_demo")) {
-      return;
-    }
-    const unsubscribe = subscribeRunEvents(run.run_id, async (stage) => {
-      setBanner(`Pipeline stage: ${stage}`);
-      try {
-        const latest = await getRun(run.run_id);
-        setRun(latest);
-        if (latest.status === "awaiting_review" || latest.status === "completed") {
-          const [rulesData, codeData, resultsData] = await Promise.all([
-            getRules(run.run_id).catch(() => ({ findings: [], rules: [] })),
-            getCode(run.run_id).catch(() => ({ version: 1, source: pythonSource })),
-            getResults(run.run_id).catch(() => []),
-          ]);
-          if (rulesData.findings.length > 0) setFindings(rulesData.findings);
-          if (rulesData.rules.length > 0) setRules(rulesData.rules);
-          if (codeData.source) {
-            setPythonSource(codeData.source);
-            setCodeVersion(codeData.version);
-          }
-          if (resultsData.length > 0) setTests(resultsData);
-        }
-      } catch {
-        // Ignore transient polling errors
-      }
-    });
-    return unsubscribe;
-  }, [fixtureMode, run.run_id, pythonSource]);
+  const latestPythonRef = useRef<string>("");
+  latestPythonRef.current = pythonSource;
 
   function handleError(err: unknown) {
     if (err instanceof ApiError) {
@@ -96,56 +60,187 @@ export default function App() {
     }
   }
 
+  async function syncRunArtifacts(targetRunId: string) {
+    const [rulesRes, codeRes, resultsRes] = await Promise.allSettled([
+      getRules(targetRunId),
+      getCode(targetRunId),
+      getResults(targetRunId),
+    ]);
+
+    if (rulesRes.status === "fulfilled") {
+      setFindings(rulesRes.value.findings);
+      setRules(rulesRes.value.rules);
+    }
+
+    if (codeRes.status === "fulfilled") {
+      setCodeVersion(codeRes.value.version);
+      if (typeof codeRes.value.source === "string") {
+        setPythonSource(codeRes.value.source);
+      }
+    }
+
+    if (resultsRes.status === "fulfilled") {
+      setTests(resultsRes.value);
+    }
+  }
+
+  useEffect(() => {
+    const currentRunId = run?.run_id;
+    if (fixtureMode || !currentRunId) {
+      return;
+    }
+
+    let cancelled = false;
+
+    const refresh = async (stageLabel?: string) => {
+      if (cancelled) return;
+      if (stageLabel) {
+        setBanner(`Run ${currentRunId} — stage: ${stageLabel}`);
+      }
+      try {
+        const latest = await getRun(currentRunId);
+        if (cancelled) return;
+        setRun(latest);
+        setCodeVersion(latest.code_version || 1);
+
+        if (latest.status === "failed") {
+          setIsRunning(false);
+          const errDetail =
+            latest.errors && Object.keys(latest.errors).length > 0
+              ? JSON.stringify(latest.errors)
+              : `Run failed at stage '${latest.stage}'. Check backend logs for details.`;
+          setErrorBanner(errDetail);
+          await syncRunArtifacts(currentRunId);
+          return;
+        }
+
+        await syncRunArtifacts(currentRunId);
+
+        if (
+          latest.status === "awaiting_review" ||
+          latest.status === "completed" ||
+          latest.status === "accepted" ||
+          latest.status === "rejected"
+        ) {
+          setIsRunning(false);
+          setBanner(
+            `Run ${currentRunId} finished with status '${latest.status}' (code v${latest.code_version || 1}).`
+          );
+        }
+      } catch (err) {
+        if (!cancelled) {
+          handleError(err);
+        }
+      }
+    };
+
+    void refresh();
+
+    const unsubscribe = subscribeRunEvents(currentRunId, (stage) => {
+      void refresh(stage);
+    });
+
+    const pollTimer = window.setInterval(() => {
+      void refresh();
+    }, 1500);
+
+    return () => {
+      cancelled = true;
+      unsubscribe();
+      window.clearInterval(pollTimer);
+    };
+  }, [fixtureMode, run?.run_id]);
+
   async function handleFileSelect(file: File | null) {
+    setErrorBanner("");
     setCobolFile(file);
-    if (!file) return;
+    if (!file) {
+      setCobolSource("");
+      return;
+    }
     const text = await file.text();
     setCobolSource(text);
-    setBanner(`Loaded ${file.name} (${file.size} bytes).`);
+    setBanner(`Loaded ${file.name} (${file.size} bytes). Click Start Run.`);
   }
 
   async function handleStartRun() {
     setErrorBanner("");
+    setFindings([]);
+    setRules([]);
+    setPythonSource("");
+    setTests([]);
+    setCodeVersion(1);
+
     if (fixtureMode) {
-      setRun((prev) => ({ ...prev, status: "awaiting_review", stage: "comparing" }));
-      setBanner("Loaded fixture run results (MATCH: 1, MISMATCH: 1).");
+      setRun({
+        run_id: `run_local_${Date.now()}`,
+        project_id: projectId || "proj_local",
+        mode: "verishift",
+        status: "awaiting_review",
+        stage: "comparing",
+        verdict_counts: {},
+        code_version: 1,
+        errors: [],
+      });
+      setBanner("Local mode active (no mock fixtures loaded).");
       return;
     }
+
+    if (!cobolFile && !cobolSource.trim()) {
+      setErrorBanner("Select a COBOL source file (.cob / .cbl) before starting a run.");
+      return;
+    }
+
+    setIsRunning(true);
     try {
       const proj = await createProject(projectName.trim() || "VeriShift Project");
       setProjectId(proj.id);
-      if (cobolFile) {
-        await uploadFile(proj.id, "cobol_source", cobolFile);
-      }
+
+      const fileToUpload =
+        cobolFile ??
+        new File([cobolSource], "program.cob", { type: "text/plain" });
+      await uploadFile(proj.id, "cobol_source", fileToUpload);
+
       const created = await startRun(proj.id, "verishift");
       setRun(created);
-      setBanner(`Started run ${created.run_id} (${created.status}).`);
+      setCodeVersion(created.code_version || 1);
+      setBanner(`Started run ${created.run_id} (${created.status})...`);
     } catch (err) {
+      setIsRunning(false);
       handleError(err);
     }
   }
 
   async function handleSaveCode() {
     setErrorBanner("");
+    if (!run) {
+      setErrorBanner("No active run available to save code.");
+      return;
+    }
     if (fixtureMode) {
       const nextVersion = codeVersion + 1;
       setCodeVersion(nextVersion);
-      setRun((prev) => ({
-        ...prev,
-        code_version: nextVersion,
-        status: "awaiting_review",
-      }));
-      setBanner(`Saved local candidate as code version v${nextVersion} (fixture mode).`);
+      setRun((prev) =>
+        prev
+          ? { ...prev, code_version: nextVersion, status: "awaiting_review" }
+          : prev
+      );
+      setBanner(`Saved local candidate as code version v${nextVersion}.`);
       return;
     }
     try {
       const res = await updateCode(run.run_id, codeVersion, pythonSource);
       setCodeVersion(res.version);
-      setRun((prev) => ({
-        ...prev,
-        code_version: res.version,
-        status: res.verification_run_status,
-      }));
+      setRun((prev) =>
+        prev
+          ? {
+              ...prev,
+              code_version: res.version,
+              status: res.verification_run_status,
+            }
+          : prev
+      );
+      setIsRunning(true);
       setBanner(
         `Saved code version v${res.version}; re-verification status: ${res.verification_run_status}.`
       );
@@ -165,6 +260,10 @@ export default function App() {
 
   async function handleSubmitReview() {
     setErrorBanner("");
+    if (!run) {
+      setErrorBanner("No active run available to review.");
+      return;
+    }
     if (decision === "reject" && !comment.trim()) {
       setErrorBanner(
         "A non-empty review comment is required when rejecting a translation."
@@ -174,9 +273,9 @@ export default function App() {
     const flags = ackUnknown ? ["UNKNOWN_FINDINGS_ACK"] : [];
     if (fixtureMode) {
       const nextStatus = decision === "accept" ? "accepted" : "rejected";
-      setRun((prev) => ({ ...prev, status: nextStatus }));
+      setRun((prev) => (prev ? { ...prev, status: nextStatus } : prev));
       setBanner(
-        `Review recorded in fixture mode: ${nextStatus.toUpperCase()} (code v${codeVersion}).`
+        `Review recorded locally: ${nextStatus.toUpperCase()} (code v${codeVersion}).`
       );
       return;
     }
@@ -187,7 +286,7 @@ export default function App() {
         comment: comment.trim(),
         acknowledged_flags: flags,
       });
-      setRun((prev) => ({ ...prev, status: res.status }));
+      setRun((prev) => (prev ? { ...prev, status: res.status } : prev));
       setBanner(`Review submitted (${res.review_id}) -> status: ${res.status}.`);
     } catch (err) {
       handleError(err);
@@ -209,7 +308,7 @@ export default function App() {
             checked={fixtureMode}
             onChange={(e) => setFixtureMode(e.target.checked)}
           />
-          <span>Fixture Demo Mode</span>
+          <span>Local / No-API Mode</span>
         </label>
       </header>
 
@@ -232,15 +331,19 @@ export default function App() {
             onChange={(e) => handleFileSelect(e.target.files?.[0] ?? null)}
           />
         </div>
-        <button className="primary" onClick={handleStartRun}>
-          Start Run
+        <button
+          className="primary"
+          onClick={handleStartRun}
+          disabled={isRunning}
+        >
+          {isRunning ? "Running..." : "Start Run"}
         </button>
         <div className="run-meta">
           <span>
-            Run: <strong>{run.run_id}</strong>
+            Run: <strong>{run?.run_id ?? "none"}</strong>
           </span>
           <span>
-            Status: <strong className="badge">{run.status}</strong>
+            Status: <strong className="badge">{run?.status ?? "idle"}</strong>
           </span>
           <span>Code v{codeVersion}</span>
           <span>
@@ -263,7 +366,7 @@ export default function App() {
           className={activeTab === "findings" ? "active" : ""}
           onClick={() => setActiveTab("findings")}
         >
-          Scan & Rules ({findings.length})
+          Scan & Rules ({findings.length + rules.length})
         </button>
         <button
           className={activeTab === "translation" ? "active" : ""}
@@ -288,54 +391,64 @@ export default function App() {
       {activeTab === "source" && (
         <section className="panel">
           <h2>COBOL Source View</h2>
-          <p className="muted">Project ID: {projectId}</p>
-          <pre className="code-block">{cobolSource}</pre>
+          <p className="muted">Project ID: {projectId || "not created yet"}</p>
+          <pre className="code-block">
+            {cobolSource || "No COBOL source loaded yet."}
+          </pre>
         </section>
       )}
 
       {activeTab === "findings" && (
         <section className="panel">
           <h2>Scan Findings</h2>
-          <table className="data-table">
-            <thead>
-              <tr>
-                <th>Line</th>
-                <th>Status</th>
-                <th>Statement</th>
-                <th>Reason</th>
-              </tr>
-            </thead>
-            <tbody>
-              {findings.map((f, idx) => (
-                <tr key={`${f.line}-${idx}`}>
-                  <td>{f.line}</td>
-                  <td>
-                    <span className={`pill ${f.status.toLowerCase()}`}>
-                      {f.status}
-                    </span>
-                  </td>
-                  <td>
-                    <code>{f.statement}</code>
-                  </td>
-                  <td>{f.reason}</td>
+          {findings.length === 0 ? (
+            <p className="muted">No scan findings returned for this run.</p>
+          ) : (
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Line</th>
+                  <th>Status</th>
+                  <th>Statement</th>
+                  <th>Reason</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {findings.map((f, idx) => (
+                  <tr key={`${f.line}-${idx}`}>
+                    <td>{f.line}</td>
+                    <td>
+                      <span className={`pill ${f.status.toLowerCase()}`}>
+                        {f.status}
+                      </span>
+                    </td>
+                    <td>
+                      <code>{f.statement}</code>
+                    </td>
+                    <td>{f.reason}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
 
           <h3>Extracted Business Rules</h3>
-          <ul className="rule-list">
-            {rules.map((r) => (
-              <li key={r.id}>
-                <strong>{r.id}:</strong> {r.description}
-                {r.assumptions.length > 0 && (
-                  <div className="muted">
-                    Assumptions: {r.assumptions.join("; ")}
-                  </div>
-                )}
-              </li>
-            ))}
-          </ul>
+          {rules.length === 0 ? (
+            <p className="muted">No rules returned for this run.</p>
+          ) : (
+            <ul className="rule-list">
+              {rules.map((r) => (
+                <li key={r.id}>
+                  <strong>{r.id}:</strong> {r.description}
+                  {r.assumptions.length > 0 && (
+                    <div className="muted">
+                      Assumptions: {r.assumptions.join("; ")}
+                    </div>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
         </section>
       )}
 
@@ -343,7 +456,11 @@ export default function App() {
         <section className="panel">
           <div className="panel-header">
             <h2>Python Translation (Version {codeVersion})</h2>
-            <button className="primary" onClick={handleSaveCode}>
+            <button
+              className="primary"
+              onClick={handleSaveCode}
+              disabled={!run || isRunning}
+            >
               Save & Re-Verify
             </button>
           </div>
@@ -352,6 +469,11 @@ export default function App() {
             rows={16}
             value={pythonSource}
             onChange={(e) => setPythonSource(e.target.value)}
+            placeholder={
+              isRunning
+                ? "Translating COBOL to Python..."
+                : "No translated Python code yet. Upload a COBOL file and click Start Run."
+            }
           />
         </section>
       )}
@@ -359,47 +481,51 @@ export default function App() {
       {activeTab === "tests" && (
         <section className="panel">
           <h2>Test Cases & Differential Comparison</h2>
-          <div className="test-grid">
-            {tests.map((t) => (
-              <article
-                key={t.case_id}
-                className={`test-card ${
-                  t.verdict === "MATCH" ? "match" : "mismatch"
-                }`}
-              >
-                <div className="test-head">
-                  <strong>{t.case_id}</strong>
-                  <span
-                    className={`pill ${
-                      t.verdict === "MATCH" ? "supported" : "unsupported"
-                    }`}
-                  >
-                    {t.verdict}
-                  </span>
-                </div>
-                <div className="muted">
-                  stdin: <code>{JSON.stringify(t.stdin)}</code>
-                </div>
-                {t.differences.length > 0 && (
-                  <ul className="diff-list">
-                    {t.differences.map((d, i) => (
-                      <li key={i}>{d}</li>
-                    ))}
-                  </ul>
-                )}
-                <div className="io-cols">
-                  <div>
-                    <strong>COBOL ({t.cobol?.status ?? "n/a"})</strong>
-                    <pre>{t.cobol?.stdout ?? ""}</pre>
+          {tests.length === 0 ? (
+            <p className="muted">No test comparison results returned yet.</p>
+          ) : (
+            <div className="test-grid">
+              {tests.map((t) => (
+                <article
+                  key={t.case_id}
+                  className={`test-card ${
+                    t.verdict === "MATCH" ? "match" : "mismatch"
+                  }`}
+                >
+                  <div className="test-head">
+                    <strong>{t.case_id}</strong>
+                    <span
+                      className={`pill ${
+                        t.verdict === "MATCH" ? "supported" : "unsupported"
+                      }`}
+                    >
+                      {t.verdict}
+                    </span>
                   </div>
-                  <div>
-                    <strong>Python ({t.python?.status ?? "n/a"})</strong>
-                    <pre>{t.python?.stdout ?? ""}</pre>
+                  <div className="muted">
+                    stdin: <code>{JSON.stringify(t.stdin)}</code>
                   </div>
-                </div>
-              </article>
-            ))}
-          </div>
+                  {t.differences.length > 0 && (
+                    <ul className="diff-list">
+                      {t.differences.map((d, i) => (
+                        <li key={i}>{d}</li>
+                      ))}
+                    </ul>
+                  )}
+                  <div className="io-cols">
+                    <div>
+                      <strong>COBOL ({t.cobol?.status ?? "n/a"})</strong>
+                      <pre>{t.cobol?.stdout ?? ""}</pre>
+                    </div>
+                    <div>
+                      <strong>Python ({t.python?.status ?? "n/a"})</strong>
+                      <pre>{t.python?.stdout ?? ""}</pre>
+                    </div>
+                  </div>
+                </article>
+              ))}
+            </div>
+          )}
         </section>
       )}
 
@@ -437,35 +563,41 @@ export default function App() {
                 placeholder="Document rounding notes, mismatch reasons, or approval rationale..."
               />
             </label>
-            <button className="primary" onClick={handleSubmitReview}>
+            <button
+              className="primary"
+              onClick={handleSubmitReview}
+              disabled={!run || isRunning}
+            >
               Submit Review
             </button>
           </div>
 
-          <div className="report-links">
-            <h3>Run Reports</h3>
-            <a
-              href={getReportUrl(run.run_id, "md")}
-              target="_blank"
-              rel="noreferrer"
-            >
-              Markdown
-            </a>
-            <a
-              href={getReportUrl(run.run_id, "html")}
-              target="_blank"
-              rel="noreferrer"
-            >
-              HTML
-            </a>
-            <a
-              href={getReportUrl(run.run_id, "json")}
-              target="_blank"
-              rel="noreferrer"
-            >
-              JSON
-            </a>
-          </div>
+          {run && (
+            <div className="report-links">
+              <h3>Run Reports</h3>
+              <a
+                href={getReportUrl(run.run_id, "md")}
+                target="_blank"
+                rel="noreferrer"
+              >
+                Markdown
+              </a>
+              <a
+                href={getReportUrl(run.run_id, "html")}
+                target="_blank"
+                rel="noreferrer"
+              >
+                HTML
+              </a>
+              <a
+                href={getReportUrl(run.run_id, "json")}
+                target="_blank"
+                rel="noreferrer"
+              >
+                JSON
+              </a>
+            </div>
+          )}
         </section>
       )}
     </main>
