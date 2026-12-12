@@ -1,605 +1,161 @@
-import { useEffect, useRef, useState } from "react";
-import {
-  ApiError,
-  createProject,
-  getCode,
-  getReportUrl,
-  getResults,
-  getRules,
-  getRun,
-  startRun,
-  submitReview,
-  subscribeRunEvents,
-  updateCode,
-  uploadFile,
-} from "./api";
-import type {
-  RuleItem,
-  RunStatusResponse,
-  ScanFindingItem,
-  TestComparisonItem,
-} from "./types";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { FailurePanel } from "./components/FailurePanel";
+import { ReviewPanel } from "./components/ReviewPanel";
+import { RulesView } from "./components/RulesView";
+import { StartScreen, type StartedRun } from "./components/StartScreen";
+import { StatusStrip } from "./components/StatusStrip";
+import { TranslationView } from "./components/TranslationView";
+import { VerificationView } from "./components/VerificationView";
+import { allowedActions, resultsAreCurrent, tallyCases } from "./lib/verdicts";
+import { useRunSession } from "./useRunSession";
 
-type TabKey = "source" | "findings" | "translation" | "tests" | "review";
+type TabKey = "translation" | "verification" | "rules";
+const TABS: { key: TabKey; label: string }[] = [
+  { key: "translation", label: "Translation" },
+  { key: "verification", label: "Verification" },
+  { key: "rules", label: "Rules" },
+];
+
+// The current run of THIS browser tab survives a reload (sessionStorage is per tab). The COBOL text is kept
+// here because the API does not return the uploaded source.
+const SESSION_KEY = "verishift.session.v1";
+
+function loadSession(): StartedRun | null {
+  try {
+    const raw = window.sessionStorage.getItem(SESSION_KEY);
+    const s = raw ? JSON.parse(raw) : null;
+    return s && typeof s.runId === "string" ? s : null;
+  } catch {
+    return null;
+  }
+}
 
 export default function App() {
-  const [fixtureMode, setFixtureMode] = useState<boolean>(false);
-  const [projectName, setProjectName] = useState<string>("Payroll Modernization");
-  const [projectId, setProjectId] = useState<string>("");
-  const [cobolFile, setCobolFile] = useState<File | null>(null);
-  const [cobolSource, setCobolSource] = useState<string>("");
+  const [session, setSession] = useState<StartedRun | null>(loadSession);
+  const [tab, setTab] = useState<TabKey>("translation");
+  const [reviewOpen, setReviewOpen] = useState(false);
+  const tabRefs = useRef<Record<TabKey, HTMLButtonElement | null>>({ translation: null, verification: null, rules: null });
 
-  const [run, setRun] = useState<RunStatusResponse | null>(null);
-
-  const [activeTab, setActiveTab] = useState<TabKey>("translation");
-  const [findings, setFindings] = useState<ScanFindingItem[]>([]);
-  const [rules, setRules] = useState<RuleItem[]>([]);
-  const [pythonSource, setPythonSource] = useState<string>("");
-  const [codeVersion, setCodeVersion] = useState<number>(1);
-  const [tests, setTests] = useState<TestComparisonItem[]>([]);
-
-  const [decision, setDecision] = useState<"accept" | "reject">("accept");
-  const [comment, setComment] = useState<string>("");
-  const [ackUnknown, setAckUnknown] = useState<boolean>(false);
-  const [banner, setBanner] = useState<string>(
-    "Ready in Live API Mode. Select a COBOL file and click Start Run."
-  );
-  const [errorBanner, setErrorBanner] = useState<string>("");
-  const [isRunning, setIsRunning] = useState<boolean>(false);
-
-  const latestPythonRef = useRef<string>("");
-  latestPythonRef.current = pythonSource;
-
-  function handleError(err: unknown) {
-    if (err instanceof ApiError) {
-      setErrorBanner(`[${err.code} / HTTP ${err.status}] ${err.message}`);
-    } else if (err instanceof Error) {
-      setErrorBanner(err.message);
-    } else {
-      setErrorBanner("Unexpected error occurred.");
-    }
-  }
-
-  async function syncRunArtifacts(targetRunId: string) {
-    const [rulesRes, codeRes, resultsRes] = await Promise.allSettled([
-      getRules(targetRunId),
-      getCode(targetRunId),
-      getResults(targetRunId),
-    ]);
-
-    if (rulesRes.status === "fulfilled") {
-      setFindings(rulesRes.value.findings);
-      setRules(rulesRes.value.rules);
-    }
-
-    if (codeRes.status === "fulfilled") {
-      setCodeVersion(codeRes.value.version);
-      if (typeof codeRes.value.source === "string") {
-        setPythonSource(codeRes.value.source);
-      }
-    }
-
-    if (resultsRes.status === "fulfilled") {
-      setTests(resultsRes.value);
-    }
-  }
+  const s = useRunSession(session?.runId ?? null);
+  const run = s.run;
+  const actions = allowedActions(run);
+  // Results are evidence only for the attempt the run currently reports (never a stale version or attempt).
+  const results = resultsAreCurrent(s.results, run) ? s.results : null;
+  const tally = results ? tallyCases(results.cases) : null;
 
   useEffect(() => {
-    const currentRunId = run?.run_id;
-    if (fixtureMode || !currentRunId) {
-      return;
-    }
+    if (session) window.sessionStorage.setItem(SESSION_KEY, JSON.stringify(session));
+    else window.sessionStorage.removeItem(SESSION_KEY);
+  }, [session]);
 
-    let cancelled = false;
+  // Unsaved edits are never lost silently: the browser asks before leaving the page.
+  useEffect(() => {
+    if (!s.editor.dirty) return;
+    const warn = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = ""; };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [s.editor.dirty]);
 
-    const refresh = async (stageLabel?: string) => {
-      if (cancelled) return;
-      if (stageLabel) {
-        setBanner(`Run ${currentRunId} — stage: ${stageLabel}`);
-      }
-      try {
-        const latest = await getRun(currentRunId);
-        if (cancelled) return;
-        setRun(latest);
-        setCodeVersion(latest.code_version || 1);
-
-        if (latest.status === "failed") {
-          setIsRunning(false);
-          const errDetail =
-            latest.errors && Object.keys(latest.errors).length > 0
-              ? JSON.stringify(latest.errors)
-              : `Run failed at stage '${latest.stage}'. Check backend logs for details.`;
-          setErrorBanner(errDetail);
-          await syncRunArtifacts(currentRunId);
-          return;
-        }
-
-        await syncRunArtifacts(currentRunId);
-
-        if (
-          latest.status === "awaiting_review" ||
-          latest.status === "completed" ||
-          latest.status === "accepted" ||
-          latest.status === "rejected"
-        ) {
-          setIsRunning(false);
-          setBanner(
-            `Run ${currentRunId} finished with status '${latest.status}' (code v${latest.code_version || 1}).`
-          );
-        }
-      } catch (err) {
-        if (!cancelled) {
-          handleError(err);
-        }
-      }
-    };
-
-    void refresh();
-
-    const unsubscribe = subscribeRunEvents(currentRunId, (stage) => {
-      void refresh(stage);
-    });
-
-    const pollTimer = window.setInterval(() => {
-      void refresh();
-    }, 1500);
-
-    return () => {
-      cancelled = true;
-      unsubscribe();
-      window.clearInterval(pollTimer);
-    };
-  }, [fixtureMode, run?.run_id]);
-
-  async function handleFileSelect(file: File | null) {
-    setErrorBanner("");
-    setCobolFile(file);
-    if (!file) {
-      setCobolSource("");
-      return;
-    }
-    const text = await file.text();
-    setCobolSource(text);
-    setBanner(`Loaded ${file.name} (${file.size} bytes). Click Start Run.`);
+  function newRun() {
+    if (s.editor.dirty && !window.confirm("Your Python edits are not saved. Start a new run and discard them?")) return;
+    setSession(null);
+    setTab("translation");
   }
 
-  async function handleStartRun() {
-    setErrorBanner("");
-    setFindings([]);
-    setRules([]);
-    setPythonSource("");
-    setTests([]);
-    setCodeVersion(1);
-
-    if (fixtureMode) {
-      setRun({
-        run_id: `run_local_${Date.now()}`,
-        project_id: projectId || "proj_local",
-        mode: "verishift",
-        status: "awaiting_review",
-        stage: "comparing",
-        verdict_counts: {},
-        code_version: 1,
-        errors: [],
-      });
-      setBanner("Local mode active (no mock fixtures loaded).");
-      return;
-    }
-
-    if (!cobolFile && !cobolSource.trim()) {
-      setErrorBanner("Select a COBOL source file (.cob / .cbl) before starting a run.");
-      return;
-    }
-
-    setIsRunning(true);
-    try {
-      const proj = await createProject(projectName.trim() || "VeriShift Project");
-      setProjectId(proj.id);
-
-      const fileToUpload =
-        cobolFile ??
-        new File([cobolSource], "program.cob", { type: "text/plain" });
-      await uploadFile(proj.id, "cobol_source", fileToUpload);
-
-      const created = await startRun(proj.id, "verishift");
-      setRun(created);
-      setCodeVersion(created.code_version || 1);
-      setBanner(`Started run ${created.run_id} (${created.status})...`);
-    } catch (err) {
-      setIsRunning(false);
-      handleError(err);
-    }
+  function onTabKey(e: KeyboardEvent<HTMLDivElement>) {
+    if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+    const i = TABS.findIndex((t) => t.key === tab);
+    const next = TABS[(i + (e.key === "ArrowRight" ? 1 : TABS.length - 1)) % TABS.length].key;
+    setTab(next);
+    tabRefs.current[next]?.focus();
   }
 
-  async function handleSaveCode() {
-    setErrorBanner("");
-    if (!run) {
-      setErrorBanner("No active run available to save code.");
-      return;
-    }
-    if (fixtureMode) {
-      const nextVersion = codeVersion + 1;
-      setCodeVersion(nextVersion);
-      setRun((prev) =>
-        prev
-          ? { ...prev, code_version: nextVersion, status: "awaiting_review" }
-          : prev
-      );
-      setBanner(`Saved local candidate as code version v${nextVersion}.`);
-      return;
-    }
-    try {
-      const res = await updateCode(run.run_id, codeVersion, pythonSource);
-      setCodeVersion(res.version);
-      setRun((prev) =>
-        prev
-          ? {
-              ...prev,
-              code_version: res.version,
-              status: res.verification_run_status,
-            }
-          : prev
-      );
-      setIsRunning(true);
-      setBanner(
-        `Saved code version v${res.version}; re-verification status: ${res.verification_run_status}.`
-      );
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 409) {
-        setErrorBanner(
-          "Conflict (409): Code version changed on server. Reloading latest version."
-        );
-        const latest = await getCode(run.run_id);
-        setCodeVersion(latest.version);
-        setPythonSource(latest.source);
-      } else {
-        handleError(err);
-      }
-    }
+  if (!session) {
+    return (
+      <div className="app">
+        <header className="app-header">
+          <span className="brand">VeriShift</span>
+        </header>
+        <StartScreen onStarted={(r) => { setSession(r); setTab("translation"); }} />
+      </div>
+    );
   }
-
-  async function handleSubmitReview() {
-    setErrorBanner("");
-    if (!run) {
-      setErrorBanner("No active run available to review.");
-      return;
-    }
-    if (decision === "reject" && !comment.trim()) {
-      setErrorBanner(
-        "A non-empty review comment is required when rejecting a translation."
-      );
-      return;
-    }
-    const flags = ackUnknown ? ["UNKNOWN_FINDINGS_ACK"] : [];
-    if (fixtureMode) {
-      const nextStatus = decision === "accept" ? "accepted" : "rejected";
-      setRun((prev) => (prev ? { ...prev, status: nextStatus } : prev));
-      setBanner(
-        `Review recorded locally: ${nextStatus.toUpperCase()} (code v${codeVersion}).`
-      );
-      return;
-    }
-    try {
-      const res = await submitReview(run.run_id, {
-        decision,
-        code_version: codeVersion,
-        comment: comment.trim(),
-        acknowledged_flags: flags,
-      });
-      setRun((prev) => (prev ? { ...prev, status: res.status } : prev));
-      setBanner(`Review submitted (${res.review_id}) -> status: ${res.status}.`);
-    } catch (err) {
-      handleError(err);
-    }
-  }
-
-  const mismatchCount = tests.filter((t) => t.verdict !== "MATCH").length;
 
   return (
-    <main className="workbench">
-      <header className="topbar">
-        <div>
-          <small className="eyebrow">VERIFICATION-FIRST MODERNIZATION</small>
-          <h1>VeriShift Workbench</h1>
-        </div>
-        <label className="toggle">
-          <input
-            type="checkbox"
-            checked={fixtureMode}
-            onChange={(e) => setFixtureMode(e.target.checked)}
-          />
-          <span>Local / No-API Mode</span>
-        </label>
+    <div className="app">
+      <header className="app-header">
+        <span className="brand">VeriShift</span>
+        <span className="run-id">
+          <span className="muted small">Run</span>
+          <code className="mono">{session.runId}</code>
+          <button className="btn subtle small" onClick={() => void navigator.clipboard?.writeText(session.runId)}
+            aria-label="Copy run ID">Copy</button>
+        </span>
+        <span className="spacer" />
+        <button className="btn" onClick={newRun}>New run</button>
       </header>
 
-      <section className="panel run-bar">
-        <div className="field">
-          <label htmlFor="proj-name">Project</label>
-          <input
-            id="proj-name"
-            type="text"
-            value={projectName}
-            onChange={(e) => setProjectName(e.target.value)}
-          />
-        </div>
-        <div className="field">
-          <label htmlFor="cobol-upload">COBOL Source (.cob / .cbl)</label>
-          <input
-            id="cobol-upload"
-            type="file"
-            accept=".cob,.cbl"
-            onChange={(e) => handleFileSelect(e.target.files?.[0] ?? null)}
-          />
-        </div>
-        <button
-          className="primary"
-          onClick={handleStartRun}
-          disabled={isRunning}
-        >
-          {isRunning ? "Running..." : "Start Run"}
-        </button>
-        <div className="run-meta">
-          <span>
-            Run: <strong>{run?.run_id ?? "none"}</strong>
-          </span>
-          <span>
-            Status: <strong className="badge">{run?.status ?? "idle"}</strong>
-          </span>
-          <span>Code v{codeVersion}</span>
-          <span>
-            Mismatches: <strong>{mismatchCount}</strong>
-          </span>
-        </div>
-      </section>
+      <StatusStrip run={run} tally={tally} onOpenReview={() => setReviewOpen(true)} />
 
-      {banner && <div className="banner info">{banner}</div>}
-      {errorBanner && <div className="banner error">{errorBanner}</div>}
-
-      <nav className="tabs" aria-label="Workbench views">
-        <button
-          className={activeTab === "source" ? "active" : ""}
-          onClick={() => setActiveTab("source")}
-        >
-          Source
-        </button>
-        <button
-          className={activeTab === "findings" ? "active" : ""}
-          onClick={() => setActiveTab("findings")}
-        >
-          Scan & Rules ({findings.length + rules.length})
-        </button>
-        <button
-          className={activeTab === "translation" ? "active" : ""}
-          onClick={() => setActiveTab("translation")}
-        >
-          Python Translation (v{codeVersion})
-        </button>
-        <button
-          className={activeTab === "tests" ? "active" : ""}
-          onClick={() => setActiveTab("tests")}
-        >
-          Tests & Mismatches ({tests.length})
-        </button>
-        <button
-          className={activeTab === "review" ? "active" : ""}
-          onClick={() => setActiveTab("review")}
-        >
-          Review & Report
-        </button>
-      </nav>
-
-      {activeTab === "source" && (
-        <section className="panel">
-          <h2>COBOL Source View</h2>
-          <p className="muted">Project ID: {projectId || "not created yet"}</p>
-          <pre className="code-block">
-            {cobolSource || "No COBOL source loaded yet."}
-          </pre>
-        </section>
-      )}
-
-      {activeTab === "findings" && (
-        <section className="panel">
-          <h2>Scan Findings</h2>
-          {findings.length === 0 ? (
-            <p className="muted">No scan findings returned for this run.</p>
-          ) : (
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th>Line</th>
-                  <th>Status</th>
-                  <th>Statement</th>
-                  <th>Reason</th>
-                </tr>
-              </thead>
-              <tbody>
-                {findings.map((f, idx) => (
-                  <tr key={`${f.line}-${idx}`}>
-                    <td>{f.line}</td>
-                    <td>
-                      <span className={`pill ${f.status.toLowerCase()}`}>
-                        {f.status}
-                      </span>
-                    </td>
-                    <td>
-                      <code>{f.statement}</code>
-                    </td>
-                    <td>{f.reason}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-
-          <h3>Extracted Business Rules</h3>
-          {rules.length === 0 ? (
-            <p className="muted">No rules returned for this run.</p>
-          ) : (
-            <ul className="rule-list">
-              {rules.map((r) => (
-                <li key={r.id}>
-                  <strong>{r.id}:</strong> {r.description}
-                  {r.assumptions.length > 0 && (
-                    <div className="muted">
-                      Assumptions: {r.assumptions.join("; ")}
-                    </div>
-                  )}
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
-      )}
-
-      {activeTab === "translation" && (
-        <section className="panel">
-          <div className="panel-header">
-            <h2>Python Translation (Version {codeVersion})</h2>
-            <button
-              className="primary"
-              onClick={handleSaveCode}
-              disabled={!run || isRunning}
-            >
-              Save & Re-Verify
-            </button>
-          </div>
-          <textarea
-            className="editor"
-            rows={16}
-            value={pythonSource}
-            onChange={(e) => setPythonSource(e.target.value)}
-            placeholder={
-              isRunning
-                ? "Translating COBOL to Python..."
-                : "No translated Python code yet. Upload a COBOL file and click Start Run."
-            }
-          />
-        </section>
-      )}
-
-      {activeTab === "tests" && (
-        <section className="panel">
-          <h2>Test Cases & Differential Comparison</h2>
-          {tests.length === 0 ? (
-            <p className="muted">No test comparison results returned yet.</p>
-          ) : (
-            <div className="test-grid">
-              {tests.map((t) => (
-                <article
-                  key={t.case_id}
-                  className={`test-card ${
-                    t.verdict === "MATCH" ? "match" : "mismatch"
-                  }`}
-                >
-                  <div className="test-head">
-                    <strong>{t.case_id}</strong>
-                    <span
-                      className={`pill ${
-                        t.verdict === "MATCH" ? "supported" : "unsupported"
-                      }`}
-                    >
-                      {t.verdict}
-                    </span>
-                  </div>
-                  <div className="muted">
-                    stdin: <code>{JSON.stringify(t.stdin)}</code>
-                  </div>
-                  {t.differences.length > 0 && (
-                    <ul className="diff-list">
-                      {t.differences.map((d, i) => (
-                        <li key={i}>{d}</li>
-                      ))}
-                    </ul>
-                  )}
-                  <div className="io-cols">
-                    <div>
-                      <strong>COBOL ({t.cobol?.status ?? "n/a"})</strong>
-                      <pre>{t.cobol?.stdout ?? ""}</pre>
-                    </div>
-                    <div>
-                      <strong>Python ({t.python?.status ?? "n/a"})</strong>
-                      <pre>{t.python?.stdout ?? ""}</pre>
-                    </div>
-                  </div>
-                </article>
-              ))}
+      {(s.connectionError || s.actionError) && (
+        <div className="alerts">
+          {s.connectionError && <div className="alert tone-invalid" role="alert">{s.connectionError}</div>}
+          {s.actionError && (
+            <div className="alert tone-invalid" role="alert">
+              {s.actionError}
+              <button className="btn subtle small" onClick={s.clearActionError}>Dismiss</button>
             </div>
           )}
-        </section>
+        </div>
       )}
 
-      {activeTab === "review" && (
-        <section className="panel">
-          <h2>Human Verification Review</h2>
-          <div className="review-form">
-            <label>
-              Decision:
-              <select
-                value={decision}
-                onChange={(e) =>
-                  setDecision(e.target.value as "accept" | "reject")
-                }
-              >
-                <option value="accept">Accept translation</option>
-                <option value="reject">Reject translation</option>
-              </select>
-            </label>
-            <label className="checkbox-row">
-              <input
-                type="checkbox"
-                checked={ackUnknown}
-                onChange={(e) => setAckUnknown(e.target.checked)}
-              />
-              Acknowledge UNKNOWN / UNSUPPORTED findings and remaining mismatches
-            </label>
-            <label>
-              Reviewer Comment{" "}
-              {decision === "reject" ? "(required)" : "(optional)"}:
-              <textarea
-                rows={3}
-                value={comment}
-                onChange={(e) => setComment(e.target.value)}
-                placeholder="Document rounding notes, mismatch reasons, or approval rationale..."
-              />
-            </label>
-            <button
-              className="primary"
-              onClick={handleSubmitReview}
-              disabled={!run || isRunning}
-            >
-              Submit Review
-            </button>
-          </div>
-
+      <div className="workspace">
+        <main className="main">
           {run && (
-            <div className="report-links">
-              <h3>Run Reports</h3>
-              <a
-                href={getReportUrl(run.run_id, "md")}
-                target="_blank"
-                rel="noreferrer"
-              >
-                Markdown
-              </a>
-              <a
-                href={getReportUrl(run.run_id, "html")}
-                target="_blank"
-                rel="noreferrer"
-              >
-                HTML
-              </a>
-              <a
-                href={getReportUrl(run.run_id, "json")}
-                target="_blank"
-                rel="noreferrer"
-              >
-                JSON
-              </a>
-            </div>
+            <FailurePanel run={run} busy={s.busy !== null} onRetry={() => void s.retry()}
+              onEdit={() => setTab("translation")} />
           )}
-        </section>
-      )}
-    </main>
+
+          <div className="tabs" role="tablist" aria-label="Workspace" onKeyDown={onTabKey}>
+            {TABS.map((t) => (
+              <button key={t.key} role="tab" id={`tab-${t.key}`} aria-controls={`panel-${t.key}`}
+                aria-selected={tab === t.key} tabIndex={tab === t.key ? 0 : -1}
+                ref={(el) => { tabRefs.current[t.key] = el; }}
+                className={`tab${tab === t.key ? " active" : ""}`} onClick={() => setTab(t.key)}>
+                {t.label}
+                {t.key === "translation" && s.editor.dirty && <span className="tab-dot" aria-label="unsaved changes" />}
+                {t.key === "verification" && results && <span className="tab-count">{results.cases.length}</span>}
+                {t.key === "rules" && s.rules.length > 0 && <span className="tab-count">{s.rules.length}</span>}
+              </button>
+            ))}
+          </div>
+
+          <div role="tabpanel" id={`panel-${tab}`} aria-labelledby={`tab-${tab}`} className="tabpanel">
+            {tab === "translation" && (
+              <TranslationView
+                run={run}
+                cobolName={session.cobolName}
+                cobolText={session.cobolText}
+                editor={s.editor}
+                canEdit={actions.canEdit}
+                busy={s.busy === "save"}
+                newerOnServer={s.newerOnServer}
+                conflict={s.conflict}
+                onChange={s.setText}
+                onDiscard={s.discard}
+                onSave={() => void s.save()}
+                onResolveConflict={(c) => void s.resolveConflict(c)}
+              />
+            )}
+            {tab === "verification" && <VerificationView run={run} results={results} />}
+            {tab === "rules" && <RulesView rules={s.rules} />}
+          </div>
+        </main>
+
+        <ReviewPanel run={run} tally={tally} busy={s.busy} open={reviewOpen}
+          onClose={() => setReviewOpen(false)} onReview={s.review} />
+        {reviewOpen && <div className="scrim" onClick={() => setReviewOpen(false)} aria-hidden="true" />}
+      </div>
+    </div>
   );
 }
